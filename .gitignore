@@ -1,0 +1,22 @@
+# Secrets and environments
+.env
+.venv/
+
+# Data
+/data/
+
+# Model files
+/models/
+*.pkl
+*.joblib
+*.pt
+*.pth
+*.ckpt
+*.h5
+*.keras
+*.onnx
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/

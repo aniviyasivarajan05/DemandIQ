@@ -1,0 +1,5 @@
+date,store_id,product_id,units_sold,price,promotion,category
+2024-01-01,S1,001,5,2.50,true,Dairy
+2024-01-02,S1,001,0,2.50,false,Dairy
+2024-01-01,S2,001,3,2.75,0,Dairy
+2024-01-01,S1,002,1.5,,1,
