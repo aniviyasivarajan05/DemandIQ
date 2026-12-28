@@ -5,6 +5,7 @@ python -m demandiq quality [PATH]  report on the configured dataset, or on PATH
 python -m demandiq ingest-m5       convert the configured M5 stores to Parquet
 python -m demandiq explore         summarize the converted stores in tables and charts
 python -m demandiq build-features  create forecasting features for the converted stores
+python -m demandiq forecast        run and compare the statistical forecasting models
 """
 
 import argparse
@@ -19,6 +20,7 @@ from demandiq.analytics.report import explore_store
 from demandiq.config import Settings, load_settings
 from demandiq.errors import DemandIQError
 from demandiq.features.pipeline import build_store_features
+from demandiq.forecasting.pipeline import forecast_store
 from demandiq.ingestion.m5_pipeline import ingest_store
 from demandiq.ingestion.registry import get_adapters
 from demandiq.logging_config import configure_logging
@@ -35,6 +37,7 @@ def main(argv: Sequence[str] = ()) -> int:
     commands.add_parser("ingest-m5", help="convert the configured M5 stores to Parquet")
     commands.add_parser("explore", help="summarize the converted stores in tables and charts")
     commands.add_parser("build-features", help="create features for the converted stores")
+    commands.add_parser("forecast", help="run and compare the statistical models")
     args = parser.parse_args(argv)
 
     configure_logging()
@@ -49,6 +52,8 @@ def main(argv: Sequence[str] = ()) -> int:
             return explore(settings)
         if args.command == "build-features":
             return build_features(settings)
+        if args.command == "forecast":
+            return forecast(settings)
         settings.create_directories()
     except DemandIQError as exc:
         logger.error("%s", exc)
@@ -99,6 +104,15 @@ def build_features(settings: Settings) -> int:
             "Saved %s (%d rows, %d features, %.1f MB) in %.1f seconds",
             output, rows, columns, output.stat().st_size / 1e6, time.perf_counter() - started,
         )
+    return 0
+
+
+def forecast(settings: Settings) -> int:
+    for store in settings.m5_stores:
+        started = time.perf_counter()
+        directory, summary = forecast_store(settings, store)
+        print(summary)
+        logger.info("Saved %s in %.1f seconds", directory, time.perf_counter() - started)
     return 0
 
 

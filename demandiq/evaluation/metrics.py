@@ -1,0 +1,65 @@
+"""Forecast accuracy metrics, compared on identical products and dates."""
+
+import numpy as np
+import pandas as pd
+
+from demandiq.errors import DataValidationError
+
+SERIES = ["store_id", "product_id"]
+ROW = [*SERIES, "date"]
+
+
+def rmsse_scale(history: np.ndarray) -> float:
+    """Mean squared day-to-day change in the history: the RMSSE denominator.
+
+    It is missing when the history has under two days or never changes, because the forecast
+    error then has nothing to be compared with.
+    """
+    if len(history) < 2:
+        return float("nan")
+    scale = float(np.mean(np.diff(history) ** 2))
+    return scale if scale > 0 else float("nan")
+
+
+def score(forecasts: pd.DataFrame, actuals: pd.DataFrame, scales: pd.DataFrame) -> pd.DataFrame:
+    """Return one row of metrics per model.
+
+    MAE, RMSE, WAPE and bias pool every product and day. `bias` is the mean of forecast minus
+    actual, so a positive value means over-forecasting; `bias_share` divides the total by actual
+    units. WAPE and `bias_share` are missing if nothing was sold. RMSSE is the plain average over
+    products, leaving out those without a scale, which `rmsse_excluded` counts.
+
+    `actuals` has the columns store_id, product_id, date and units_sold; `scales` has store_id,
+    product_id and scale.
+    """
+    _require_same_rows(forecasts)
+    rows = forecasts.merge(actuals[[*ROW, "units_sold"]], on=ROW, how="left", validate="m:1")
+    if rows["units_sold"].isna().any():
+        raise DataValidationError(
+            f"{int(rows['units_sold'].isna().sum())} forecast rows have no actual sales"
+        )
+    rows["error"] = rows["forecast"] - rows["units_sold"]
+    results = []
+    for model, group in rows.groupby("model", sort=False):
+        error, sold = group["error"], group["units_sold"].sum()
+        squared = (error**2).groupby([group[name] for name in SERIES]).mean()
+        by_series = squared.rename("mse").reset_index().merge(scales, on=SERIES, how="left")
+        rmsse = np.sqrt(by_series["mse"] / by_series["scale"].where(by_series["scale"] > 0))
+        results.append({
+            "model": model, "series": len(by_series), "rows": len(group),
+            "mae": error.abs().mean(), "rmse": np.sqrt((error**2).mean()),
+            "wape": error.abs().sum() / sold if sold else np.nan,
+            "rmsse": rmsse.mean(), "bias": error.mean(),
+            "bias_share": error.sum() / sold if sold else np.nan,
+            "rmsse_excluded": int(rmsse.isna().sum()),
+        })
+    return pd.DataFrame(results)
+
+
+def _require_same_rows(forecasts: pd.DataFrame) -> None:
+    """Models are comparable only if each has one forecast for the same products and dates."""
+    if forecasts.duplicated([*ROW, "model"]).any():
+        raise DataValidationError("A model has more than one forecast for a product and date")
+    models = forecasts["model"].nunique()
+    if (forecasts.groupby(ROW, observed=True)["model"].size() != models).any():
+        raise DataValidationError("The models do not cover the same products and dates")

@@ -41,6 +41,10 @@ class Settings:
     def features_dir(self) -> Path:
         return self.data_dir / "features"
 
+    @property
+    def forecasts_dir(self) -> Path:
+        return self.data_dir / "forecasts"
+
     def create_directories(self) -> None:
         try:
             self.m5_dir.mkdir(parents=True, exist_ok=True)

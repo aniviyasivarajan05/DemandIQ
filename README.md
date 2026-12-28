@@ -2,9 +2,9 @@
 
 DemandIQ is a Python application for retail demand forecasting and inventory optimization.
 
-The project is in active development. Data validation, M5 ingestion, exploratory analysis
-and feature engineering are available now; forecasting models and inventory
-features are on the [roadmap](#roadmap).
+The project is in active development. Data validation, M5 ingestion, exploratory analysis,
+feature engineering and statistical forecasting are available now; machine learning models and
+inventory features are on the [roadmap](#roadmap).
 
 ## Features
 
@@ -21,6 +21,8 @@ features are on the [roadmap](#roadmap).
   distribution, trend, seasonality, products, events, SNAP days and prices.
 - **Leakage-safe features:** sales lags and rolling statistics that respect the forecast
   horizon, plus calendar, event, SNAP and price features.
+- **Statistical forecasting:** naive, seasonal naive, moving average, ETS and ARIMA models,
+  compared on identical products and dates in a validation period.
 - **Transparent preprocessing:** optional cleaning that reports every changed cell and
   dropped row with counts. Conflicting rows raise an error instead of being guessed at.
 - **Data quality reports:** JSON for automation and plain text for review.
@@ -41,11 +43,13 @@ source file -> dataset adapter -> validation -> typed sales data
 | `demandiq/validation/` | Common sales format, checks and quality reports |
 | `demandiq/analytics/` | Exploratory tables, summary and charts |
 | `demandiq/features/` | Feature engineering |
+| `demandiq/forecasting/` | Forecasting models, fallbacks and the forecasting pipeline |
+| `demandiq/evaluation/` | Forecast accuracy metrics |
 | `demandiq/storage.py` | Reading and safely replacing pipeline files |
 | `demandiq/__main__.py` | Command line interface |
 | `tests/` | Automated tests and small sample files |
 
-The `forecasting`, `evaluation`, `inventory`, `api` and `dashboard` packages define the intended structure and contain no functionality yet.
+The `inventory`, `api` and `dashboard` packages define the intended structure and contain no functionality yet.
 
 ## Setup
 
@@ -158,6 +162,48 @@ date. `units_sold` is the target. With the default 28-day horizon the features a
 - **Price features:** `price_change_*` compares the price with 7 or 28 days earlier.
   `price_to_average` divides it by the product's average price up to that date.
 
+### Statistical forecasting
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq forecast
+```
+
+The last forecast horizon in the data (28 days by default) is reserved as a final test period and
+is not used. The horizon before it is the validation period, and models learn only from earlier
+sales, starting when each product went on sale.
+
+| Model | Forecast |
+| --- | --- |
+| `naive` | Last day repeated |
+| `seasonal_naive` | Last week repeated |
+| `moving_average_28` | Mean of the last 28 days |
+| `ets` | Exponential smoothing with an additive weekly pattern |
+| `arima` | ARIMA(1,0,1)(0,1,1) with a weekly season |
+
+The first three run on every product. ETS and ARIMA run on a reproducible sample of 200 products,
+stratified by category and sales volume. All five also run on total sales per department. If a
+model fails, seasonal naive replaces it and the reason is recorded. Negative forecasts are set to
+zero and counted.
+
+Forecasts, metrics, diagnostics and the sample are saved to `data/forecasts/m5_<store>/`.
+Forecasts have the columns `store_id`, `product_id`, `date`, `model`, `forecast` and
+`forecast_origin`, the last day of sales that the model could use. In the department file,
+`product_id` holds the department.
+
+Validation results for store CA_1, 2016-03-28 to 2016-04-24:
+
+| Model | WAPE, all 3,049 products | WAPE, 200-product sample | WAPE, 7 departments |
+| --- | --- | --- | --- |
+| `naive` | 93.2% | 90.0% | 26.7% |
+| `seasonal_naive` | 88.8% | 86.7% | 15.5% |
+| `moving_average_28` | 74.5% | 71.9% | 19.4% |
+| `ets` | not run | 71.9% | 13.6% |
+| `arima` | not run | 70.7% | 10.1% |
+
+These come from a single 28-day period, so small differences between models are not conclusive.
+WAPE is total absolute error divided by total units sold. The metrics file also has MAE, RMSE,
+RMSSE and bias (positive means over-forecasting).
+
 ### Input format
 
 | Column | Required | Values |
@@ -179,7 +225,8 @@ date. `units_sold` is the target. With the default 28-day horizon the features a
 ## Roadmap
 
 - Ingestion for further public retail datasets
-- Forecasting models compared with baselines through chronological backtesting
+- Machine learning models compared with the statistical models
+- Rolling backtests over several periods
 - Prediction intervals with coverage checks
 - Inventory policies, replenishment and scenario simulation
 - API, interactive dashboard and container deployment
