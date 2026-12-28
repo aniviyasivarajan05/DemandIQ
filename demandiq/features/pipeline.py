@@ -22,6 +22,8 @@ def build_store_features(settings: Settings, store: str) -> tuple[Path, int, int
     logger.info("%d rows left out: product not yet on sale", len(sales) - expected[0])
 
     features = build_features(sales, settings.forecast_horizon)
+    # Saved in the file, so that training can refuse features built for another horizon.
+    features.attrs["horizon"] = settings.forecast_horizon
     output = settings.features_dir / f"{name}.parquet"
     with replacing(output) as partial:
         features.to_parquet(partial, index=False, compression="zstd")

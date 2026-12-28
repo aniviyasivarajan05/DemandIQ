@@ -6,6 +6,7 @@ python -m demandiq ingest-m5       convert the configured M5 stores to Parquet
 python -m demandiq explore         summarize the converted stores in tables and charts
 python -m demandiq build-features  create forecasting features for the converted stores
 python -m demandiq forecast        run and compare the statistical forecasting models
+python -m demandiq train-models    train the machine learning models and compare all models
 """
 
 import argparse
@@ -20,6 +21,7 @@ from demandiq.analytics.report import explore_store
 from demandiq.config import Settings, load_settings
 from demandiq.errors import DemandIQError
 from demandiq.features.pipeline import build_store_features
+from demandiq.forecasting.ml_pipeline import train_store
 from demandiq.forecasting.pipeline import forecast_store
 from demandiq.ingestion.m5_pipeline import ingest_store
 from demandiq.ingestion.registry import get_adapters
@@ -38,6 +40,7 @@ def main(argv: Sequence[str] = ()) -> int:
     commands.add_parser("explore", help="summarize the converted stores in tables and charts")
     commands.add_parser("build-features", help="create features for the converted stores")
     commands.add_parser("forecast", help="run and compare the statistical models")
+    commands.add_parser("train-models", help="train and compare the machine learning models")
     args = parser.parse_args(argv)
 
     configure_logging()
@@ -54,6 +57,8 @@ def main(argv: Sequence[str] = ()) -> int:
             return build_features(settings)
         if args.command == "forecast":
             return forecast(settings)
+        if args.command == "train-models":
+            return train_models(settings)
         settings.create_directories()
     except DemandIQError as exc:
         logger.error("%s", exc)
@@ -111,6 +116,15 @@ def forecast(settings: Settings) -> int:
     for store in settings.m5_stores:
         started = time.perf_counter()
         directory, summary = forecast_store(settings, store)
+        print(summary)
+        logger.info("Saved %s in %.1f seconds", directory, time.perf_counter() - started)
+    return 0
+
+
+def train_models(settings: Settings) -> int:
+    for store in settings.m5_stores:
+        started = time.perf_counter()
+        directory, summary = train_store(settings, store)
         print(summary)
         logger.info("Saved %s in %.1f seconds", directory, time.perf_counter() - started)
     return 0

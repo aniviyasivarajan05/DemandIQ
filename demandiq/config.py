@@ -22,6 +22,7 @@ class Settings:
     dataset_path: Path
     m5_stores: tuple[str, ...]
     forecast_horizon: int
+    training_days: int | None
 
     @property
     def m5_dir(self) -> Path:
@@ -44,6 +45,10 @@ class Settings:
     @property
     def forecasts_dir(self) -> Path:
         return self.data_dir / "forecasts"
+
+    @property
+    def models_dir(self) -> Path:
+        return self.data_dir / "models"
 
     def create_directories(self) -> None:
         try:
@@ -79,6 +84,12 @@ def load_settings(env_file: Path = PROJECT_ROOT / ".env") -> Settings:
             f"DEMANDIQ_FORECAST_HORIZON must be a whole number of days from 1 to {MAX_HORIZON}; "
             f"got {horizon!r}"
         )
+    training_days = (values.get("DEMANDIQ_TRAINING_DAYS") or "").strip()
+    if training_days and (not training_days.isdecimal() or int(training_days) < 1):
+        raise ConfigurationError(
+            "DEMANDIQ_TRAINING_DAYS must be a whole number of days, or blank for all history; "
+            f"got {training_days!r}"
+        )
     return Settings(
         data_dir=data_dir.resolve(),
         log_level=log_level,
@@ -86,4 +97,5 @@ def load_settings(env_file: Path = PROJECT_ROOT / ".env") -> Settings:
         dataset_path=dataset_path.resolve(),
         m5_stores=m5_stores,
         forecast_horizon=int(horizon),
+        training_days=int(training_days) if training_days else None,
     )

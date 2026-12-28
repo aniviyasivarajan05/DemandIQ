@@ -103,18 +103,9 @@ def choose_sample(
 ) -> pd.DataFrame:
     """Choose products in proportion to the size of each category and sales volume group.
 
-    Volume is the mean daily sales up to the forecast origin, split into thirds within each
-    category. The choice depends only on the products, their history and the seed.
+    The choice depends only on the products, their history and the seed.
     """
-    category = sales.drop_duplicates("product_id").set_index("product_id")["category"].astype(str)
-    table = pd.DataFrame({
-        "store_id": [item.store_id for item in products],
-        "product_id": [item.product_id for item in products],
-        "mean_units": [item.history.mean() for item in products],
-    }).sort_values("product_id", ignore_index=True)
-    table["category"] = table["product_id"].map(category)
-    rank = table.groupby("category")["mean_units"].rank(method="first", pct=True)
-    table["volume"] = pd.cut(rank, [0, 1 / 3, 2 / 3, 1], labels=VOLUME_GROUPS).astype(str)
+    table = product_groups(sales, products)
     if len(table) <= size:
         return table
 
@@ -127,6 +118,33 @@ def choose_sample(
     random = np.random.default_rng(seed)
     chosen = [random.choice(rows.index, counts[key], replace=False) for key, rows in groups]
     return table.loc[np.sort(np.concatenate(chosen))].reset_index(drop=True)
+
+
+def product_groups(sales: pd.DataFrame, products: list[Series]) -> pd.DataFrame:
+    """Return the category and sales volume group of each product.
+
+    Volume is the mean daily sales up to the forecast origin, split into thirds within each
+    category.
+    """
+    category = sales.drop_duplicates("product_id").set_index("product_id")["category"].astype(str)
+    table = pd.DataFrame({
+        "store_id": [item.store_id for item in products],
+        "product_id": [item.product_id for item in products],
+        "mean_units": [item.history.mean() for item in products],
+    }).sort_values("product_id", ignore_index=True)
+    table["category"] = table["product_id"].map(category)
+    rank = table.groupby("category")["mean_units"].rank(method="first", pct=True)
+    table["volume"] = pd.cut(rank, [0, 1 / 3, 2 / 3, 1], labels=VOLUME_GROUPS).astype(str)
+    return table
+
+
+def error_scales(series: list[Series]) -> pd.DataFrame:
+    """The RMSSE denominator of each series."""
+    return pd.DataFrame({
+        "store_id": [item.store_id for item in series],
+        "product_id": [item.product_id for item in series],
+        "scale": [rmsse_scale(item.history) for item in series],
+    })
 
 
 def evaluate(directory, sales, departments, products, totals, sample, outputs) -> pd.DataFrame:
@@ -147,18 +165,24 @@ def evaluate(directory, sales, departments, products, totals, sample, outputs) -
     for scope, (forecasts, actuals, series, log) in comparisons.items():
         actuals = actuals[actuals["date"] >= forecasts["date"].min()]
         actuals = actuals.astype({"store_id": str, "product_id": str})
-        scales = pd.DataFrame({
-            "store_id": [item.store_id for item in series],
-            "product_id": [item.product_id for item in series],
-            "scale": [rmsse_scale(item.history) for item in series],
-        })
         counts = log.groupby("model").agg(
             fallbacks=("fallback", "count"), clipped_days=("clipped_days", "sum")
         ).reset_index()
-        table = score(forecasts, actuals, scales).merge(counts, on="model")
+        table = score(forecasts, actuals, error_scales(series)).merge(counts, on="model")
         table.insert(0, "scope", scope)
         tables.append(table)
     return pd.concat(tables, ignore_index=True)
+
+
+def format_metrics(table: pd.DataFrame) -> pd.DataFrame:
+    return pd.DataFrame({
+        "model": table["model"],
+        **{name.upper(): table[name].map("{:.3f}".format) for name in ("mae", "rmse")},
+        "WAPE": table["wape"].map("{:.1%}".format),
+        "RMSSE": table["rmsse"].map("{:.3f}".format),
+        "bias": table["bias"].map("{:+.3f}".format),
+        "bias %": table["bias_share"].map("{:+.1%}".format),
+    })
 
 
 def summarize(store, split, metrics, outputs, late) -> str:
@@ -173,13 +197,7 @@ def summarize(store, split, metrics, outputs, late) -> str:
         lines.append(f"{late} product(s) first went on sale after the origin and are not included.")
     for scope, table in metrics.groupby("scope", sort=False):
         table = table.sort_values("wape")
-        shown = pd.DataFrame({
-            "model": table["model"],
-            **{name.upper(): table[name].map("{:.3f}".format) for name in ("mae", "rmse")},
-            "WAPE": table["wape"].map("{:.1%}".format),
-            "RMSSE": table["rmsse"].map("{:.3f}".format),
-            "bias": table["bias"].map("{:+.3f}".format),
-            "bias %": table["bias_share"].map("{:+.1%}".format),
+        shown = format_metrics(table).assign(**{
             "fallbacks": table["fallbacks"], "clipped days": table["clipped_days"],
         })
         lines += ["", f"{TITLES[scope]}: {table['series'].iloc[0]:,} series, "

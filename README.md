@@ -3,7 +3,7 @@
 DemandIQ is a Python application for retail demand forecasting and inventory optimization.
 
 The project is in active development. Data validation, M5 ingestion, exploratory analysis,
-feature engineering and statistical forecasting are available now; machine learning models and
+feature engineering, and statistical and machine learning forecasting are available now;
 inventory features are on the [roadmap](#roadmap).
 
 ## Features
@@ -23,6 +23,8 @@ inventory features are on the [roadmap](#roadmap).
   horizon, plus calendar, event, SNAP and price features.
 - **Statistical forecasting:** naive, seasonal naive, moving average, ETS and ARIMA models,
   compared on identical products and dates in a validation period.
+- **Machine learning forecasting:** Random Forest, XGBoost and LightGBM models trained across all
+  products, tuned before the validation period and compared with the statistical models.
 - **Transparent preprocessing:** optional cleaning that reports every changed cell and
   dropped row with counts. Conflicting rows raise an error instead of being guessed at.
 - **Data quality reports:** JSON for automation and plain text for review.
@@ -43,7 +45,7 @@ source file -> dataset adapter -> validation -> typed sales data
 | `demandiq/validation/` | Common sales format, checks and quality reports |
 | `demandiq/analytics/` | Exploratory tables, summary and charts |
 | `demandiq/features/` | Feature engineering |
-| `demandiq/forecasting/` | Forecasting models, fallbacks and the forecasting pipeline |
+| `demandiq/forecasting/` | Statistical and machine learning models and their pipelines |
 | `demandiq/evaluation/` | Forecast accuracy metrics |
 | `demandiq/storage.py` | Reading and safely replacing pipeline files |
 | `demandiq/__main__.py` | Command line interface |
@@ -75,6 +77,7 @@ To change settings, copy `.env.example` to `.env` and edit it:
 | `DEMANDIQ_DATASET_PATH` | `raw/<dataset>` in the data directory | Dataset file or directory |
 | `DEMANDIQ_M5_STORES` | `CA_1` | M5 stores to process, separated by commas |
 | `DEMANDIQ_FORECAST_HORIZON` | `28` | Days ahead to forecast, from 1 to 329 |
+| `DEMANDIQ_TRAINING_DAYS` | all history | Days of history used to train machine learning models |
 
 ## Usage
 
@@ -204,6 +207,46 @@ These come from a single 28-day period, so small differences between models are 
 WAPE is total absolute error divided by total units sold. The metrics file also has MAE, RMSE,
 RMSSE and bias (positive means over-forecasting).
 
+### Machine learning forecasting
+
+Run `build-features` and `forecast` first, then:
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq train-models
+```
+
+Random Forest, XGBoost and LightGBM each learn one model across all products from the features
+above. The steps keep later sales out of every decision:
+
+1. Three or four fixed settings per model are trained on the earlier history and scored on the
+   28 days before the forecast origin. The boosting models also stop adding trees there.
+2. The settings with the lowest RMSSE are trained again on all history up to the origin.
+3. The validation period is forecast once. The final test period is not used.
+
+XGBoost and LightGBM use Tweedie or Poisson objectives, which suit sales that are often zero.
+Random Forest trains on a random sample of 500,000 rows. Categories that were not seen in training
+are treated as missing. One store takes about ten minutes and 3 to 4 GB of memory; set
+`DEMANDIQ_TRAINING_DAYS` to use less history.
+
+Models, forecasts, every tuning trial, metrics by category and sales volume, and feature
+importance are saved to `data/models/m5_<store>/`. Model files use joblib, which can run code when
+loaded, so only open files you created.
+
+Validation results for store CA_1, 2016-03-28 to 2016-04-24:
+
+| Model | RMSSE, all products | WAPE, all products | RMSE, all products | RMSSE, sample | WAPE, sample |
+| --- | --- | --- | --- | --- | --- |
+| `moving_average_28` | 0.713 | 74.5% | 2.260 | 0.749 | 71.9% |
+| `lightgbm` | 0.717 | 74.5% | 2.167 | 0.744 | 71.4% |
+| `xgboost` | 0.717 | 74.6% | 2.150 | 0.745 | 71.8% |
+| `random_forest` | 0.722 | 75.2% | 2.174 | 0.747 | 72.1% |
+| `arima` | not run | not run | not run | 0.733 | 70.7% |
+
+On this period the machine learning models do not beat the 28-day moving average on RMSSE. They
+have a lower RMSE and are more accurate for high-volume products, but less accurate for low-volume
+ones. ARIMA is the most accurate on the product sample by RMSSE and WAPE. The differences are small
+and come from one 28-day period.
+
 ### Input format
 
 | Column | Required | Values |
@@ -225,7 +268,6 @@ RMSSE and bias (positive means over-forecasting).
 ## Roadmap
 
 - Ingestion for further public retail datasets
-- Machine learning models compared with the statistical models
 - Rolling backtests over several periods
 - Prediction intervals with coverage checks
 - Inventory policies, replenishment and scenario simulation
