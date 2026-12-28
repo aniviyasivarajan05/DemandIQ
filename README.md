@@ -3,8 +3,8 @@
 DemandIQ is a Python application for retail demand forecasting and inventory optimization.
 
 The project is in active development. Data validation, M5 ingestion, exploratory analysis,
-feature engineering, statistical and machine learning forecasting, and rolling backtests are
-available now; inventory features are on the [roadmap](#roadmap).
+feature engineering, statistical and machine learning forecasting, rolling backtests and
+prediction intervals are available now; inventory features are on the [roadmap](#roadmap).
 
 ## Features
 
@@ -29,6 +29,8 @@ available now; inventory features are on the [roadmap](#roadmap).
   accuracy, stability, bias and run time. Interrupted runs resume safely.
 - **Weekly LightGBM models:** one model per forecast week, each using the newest sales it safely
   can, and a 50/50 average with the 28-day moving average.
+- **Prediction intervals:** quantiles of daily sales and of total demand over 7, 14 and 28 days,
+  built from past forecast errors and checked for coverage in time order.
 - **Transparent preprocessing:** optional cleaning that reports every changed cell and
   dropped row with counts. Conflicting rows raise an error instead of being guessed at.
 - **Data quality reports:** JSON for automation and plain text for review.
@@ -50,7 +52,7 @@ source file -> dataset adapter -> validation -> typed sales data
 | `demandiq/analytics/` | Exploratory tables, summary and charts |
 | `demandiq/features/` | Feature engineering |
 | `demandiq/forecasting/` | Statistical and machine learning models and their pipelines |
-| `demandiq/evaluation/` | Forecast accuracy metrics and rolling backtests |
+| `demandiq/evaluation/` | Forecast accuracy metrics, rolling backtests and interval coverage |
 | `demandiq/charts.py` | Charts and the HTML page used by the reports |
 | `demandiq/storage.py` | Reading and safely replacing pipeline files |
 | `demandiq/__main__.py` | Command line interface |
@@ -343,11 +345,85 @@ known. The rule selects `moving_average_28`: its RMSSE is 0.96% above the blend'
 because it is lower on both RMSSE and revenue RMSSE and a run of a few minutes is acceptable. The
 RMSSE gain is small and has not been confirmed on the final test period.
 
-The two settings record this choice. The backtest commands always compare all models and do not
-use them.
+Prediction intervals are built for the default model. The two backtest commands always compare all
+models and do not use these settings, and no command uses the fallback yet.
 
 Rounds were chosen on seven days per week, which is little data, and the limitations of the backtest
 above apply here too.
+
+### Prediction intervals
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq forecast-quantiles
+```
+
+This creates the quantiles 0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95 and 0.99 for the default model,
+which give 50%, 80% and 90% intervals. It uses the saved backtest forecasts and takes about a minute
+for one store, or longer if the backtests have to run first. Results are saved to
+`data/backtests/m5_<store>/quantiles/`: quantiles as Parquet, metrics as CSV, `summary.txt` and
+`report.html` with calibration charts.
+
+Two methods are compared:
+
+- `past_errors` takes the forecast errors of earlier backtest windows, divides them by the square
+  root of the forecast and pools them by category, sales volume and forecast week (for totals, by
+  category, sales volume and number of days). Groups with fewer than 200 errors leave out the
+  category first, then use wider groups. The quantiles of these errors are scaled back and added to
+  the forecast.
+- `recent_sales` is the baseline: the quantiles of each product's own last 56 days.
+
+Each window uses only errors from earlier windows. The first window therefore only supplies errors,
+and four are evaluated. Quantiles for total demand over the next 7, 14 and 28 days are built from
+errors in those totals, because adding up daily quantiles would give intervals that are far too
+wide. Negative quantiles are raised to zero and counted, and quantiles never cross.
+
+Results for store CA_1, 2016-01-04 to 2016-04-24:
+
+| Forecast | Method | Pinball loss | 50% interval covers | 80% covers | 90% covers | 90% width |
+| --- | --- | --- | --- | --- | --- | --- |
+| Daily | `past_errors` | 0.279 | 50.4% | 79.2% | 89.7% | 3.9 |
+| Daily | `recent_sales` | 0.284 | 78.2% | 90.0% | 94.0% | 3.7 |
+| Total, 7 days | `past_errors` | 1.000 | 48.7% | 79.9% | 90.0% | 14.7 |
+| Total, 7 days | `recent_sales` | 1.105 | 56.7% | 77.6% | 84.3% | 11.6 |
+| Total, 14 days | `past_errors` | 1.735 | 50.1% | 80.7% | 90.3% | 25.7 |
+| Total, 14 days | `recent_sales` | 2.104 | 47.5% | 67.3% | 74.1% | 16.3 |
+| Total, 28 days | `past_errors` | 3.151 | 50.5% | 80.8% | 90.3% | 47.7 |
+| Total, 28 days | `recent_sales` | 4.442 | 36.9% | 51.6% | 57.6% | 21.7 |
+
+`past_errors` is recommended. For total demand it is clearly better. For daily sales its pinball loss
+is only 1.7% lower, but its coverage is much closer to the targets.
+
+Pooling by category corrected intervals that were too narrow for FOODS and too wide for the other
+categories. Coverage of the 90% interval without and with it:
+
+| Category | Daily | 7 days | 14 days | 28 days |
+| --- | --- | --- | --- | --- |
+| FOODS | 84.2% to 89.4% | 86.0% to 90.4% | 85.7% to 90.5% | 85.4% to 90.1% |
+| HOBBIES | 92.8% to 90.3% | 92.3% to 90.2% | 93.2% to 90.7% | 93.8% to 91.6% |
+| HOUSEHOLD | 94.9% to 89.6% | 94.9% to 89.3% | 95.3% to 89.8% | 94.8% to 89.9% |
+
+It also lowered the mean pinball loss by 0.5% to 1.1%. The loss did not fall everywhere: it rose by
+0.6% for daily HOUSEHOLD sales and 0.7% for 7-day HOBBIES totals. For FOODS, the loss of the 0.99
+quantile rose by 4% to 8%, the price of higher upper quantiles.
+
+Coverage is close to target on average but some under-coverage remains:
+
+- **FOODS totals in the first evaluated window:** the 90% interval covers only 86% to 87% of totals,
+  because errors of one earlier window were available. In later windows it covers 89% to 94%.
+- **Products that sell almost every day:** for products with under 25% zero days, the daily 80%
+  interval covers 74% and the 90% interval 86%. Most of the misses are below the interval; 96% of
+  sales are at or below the 0.95 quantile. Totals for these products are on target.
+- **Products that rarely sell:** for products with 75% or more zero days, 92% of totals are at or
+  below the 0.95 quantile and 97% at or below the 0.99 quantile.
+- **HOUSEHOLD in the last window:** the 90% interval covers 88% of 7-day totals and 89% of daily sales.
+- **Daily sales with many zeros:** 55% of product days have no sales, and sales are whole numbers. An
+  interval that starts at zero can only miss at the top, while one that starts just above zero
+  misses every day without sales. The 50% interval covers 37% to 72% of days, depending on how often
+  a product sells nothing. Totals are affected much less.
+- **Low-volume and HOBBIES products:** the baseline still has the lower daily pinball loss.
+
+The evaluation covers four windows in four months. The errors of the first window include the
+Christmas closure.
 
 ### Input format
 
@@ -370,6 +446,5 @@ above apply here too.
 ## Roadmap
 
 - Ingestion for further public retail datasets
-- Prediction intervals with coverage checks
 - Inventory policies, replenishment and scenario simulation
 - API, interactive dashboard and container deployment

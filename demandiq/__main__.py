@@ -9,6 +9,7 @@ python -m demandiq forecast        run and compare the statistical forecasting m
 python -m demandiq train-models    train the machine learning models and compare all models
 python -m demandiq backtest        compare all models over several past periods
 python -m demandiq backtest-weekly add LightGBM with one model per forecast week to the backtest
+python -m demandiq forecast-quantiles evaluate prediction intervals of the default model
 """
 
 import argparse
@@ -23,6 +24,7 @@ from demandiq.analytics.report import explore_store
 from demandiq.config import Settings, load_settings
 from demandiq.errors import DemandIQError
 from demandiq.evaluation.backtest import backtest_store
+from demandiq.evaluation.quantile_backtest import backtest_quantiles
 from demandiq.evaluation.weekly_backtest import backtest_weekly
 from demandiq.features.pipeline import build_store_features
 from demandiq.forecasting.ml_pipeline import train_store
@@ -48,6 +50,8 @@ def main(argv: Sequence[str] = ()) -> int:
     commands.add_parser("backtest", help="compare all models over several past periods")
     commands.add_parser(
         "backtest-weekly", help="add LightGBM with one model per forecast week to the backtest")
+    commands.add_parser(
+        "forecast-quantiles", help="evaluate prediction intervals of the default model")
     args = parser.parse_args(argv)
 
     configure_logging()
@@ -70,6 +74,8 @@ def main(argv: Sequence[str] = ()) -> int:
             return backtest(settings, backtest_store)
         if args.command == "backtest-weekly":
             return backtest(settings, backtest_weekly)
+        if args.command == "forecast-quantiles":
+            return backtest(settings, backtest_quantiles)
         settings.create_directories()
     except DemandIQError as exc:
         logger.error("%s", exc)

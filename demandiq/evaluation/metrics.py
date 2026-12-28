@@ -84,3 +84,32 @@ def _require_same_rows(forecasts: pd.DataFrame) -> None:
     models = forecasts["model"].nunique()
     if (forecasts.groupby(ROW, observed=True)["model"].size() != models).any():
         raise DataValidationError("The models do not cover the same products and dates")
+
+
+def pinball_loss(actual, quantile, level: float):
+    """Loss of a quantile forecast: `level` per unit too low, 1 - `level` per unit too high."""
+    difference = np.asarray(actual, dtype="float64") - np.asarray(quantile, dtype="float64")
+    return np.maximum(level * difference, (level - 1) * difference)
+
+
+def score_quantiles(
+    rows: pd.DataFrame, levels: dict[str, float], intervals: dict[int, tuple[str, str]]
+) -> dict[str, float]:
+    """Pinball loss per quantile and their mean, and coverage and mean width per interval.
+
+    An interval covers a sale that equals one of its ends. Sales are whole numbers and may equal a
+    quantile, so the shares strictly below and at or below each quantile are both returned.
+    """
+    actual = rows["units_sold"].to_numpy("float64")
+    result = {"rows": len(rows)}
+    losses = {name: pinball_loss(actual, rows[name], level).mean() for name, level in levels.items()}
+    result["pinball"] = float(np.mean(list(losses.values())))
+    for percent, (low, high) in intervals.items():
+        lower, upper = rows[low].to_numpy(), rows[high].to_numpy()
+        result[f"coverage_{percent}"] = ((actual >= lower) & (actual <= upper)).mean()
+        result[f"width_{percent}"] = (upper - lower).mean()
+    for name in levels:
+        result[f"pinball_{name}"] = losses[name]
+        result[f"below_{name}"] = (actual < rows[name].to_numpy()).mean()
+        result[f"at_or_below_{name}"] = (actual <= rows[name].to_numpy()).mean()
+    return result
