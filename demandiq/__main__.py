@@ -2,6 +2,7 @@
 
 python -m demandiq                 check the configuration and prepare directories
 python -m demandiq quality [PATH]  report on the configured dataset, or on PATH
+python -m demandiq ingest          convert the configured dataset to Parquet
 python -m demandiq ingest-m5       convert the configured M5 stores to Parquet
 python -m demandiq explore         summarize the converted stores in tables and charts
 python -m demandiq build-features  create forecasting features for the converted stores
@@ -12,6 +13,13 @@ python -m demandiq backtest-weekly add LightGBM with one model per forecast week
 python -m demandiq forecast-quantiles evaluate prediction intervals of the default model
 python -m demandiq backtest-lstm   add a small neural network to the backtest
 python -m demandiq evaluate-holdout evaluate the frozen models once on the reserved test period
+python -m demandiq segment-customers group customers by recency, frequency and net value
+python -m demandiq retention       measure how many customers buy again, by monthly cohort
+python -m demandiq returns         rank products by net revenue and return rate
+python -m demandiq baskets         find products that are ordered together
+python -m demandiq reorders        describe reorder rates, basket sizes and days between orders
+
+`quality`, `ingest` and the last five commands accept --dataset NAME to use another dataset than the configured one.
 """
 
 import argparse
@@ -22,20 +30,47 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from demandiq import __version__
+from demandiq.analytics import market_reports
 from demandiq.analytics.report import explore_store
 from demandiq.config import Settings, load_settings
-from demandiq.errors import DemandIQError
+from demandiq.errors import ConfigurationError, DemandIQError
 from demandiq.evaluation.backtest import backtest_store
 from demandiq.evaluation.quantile_backtest import backtest_quantiles
 from demandiq.evaluation.weekly_backtest import backtest_weekly
 from demandiq.features.pipeline import build_store_features
 from demandiq.forecasting.ml_pipeline import train_store
 from demandiq.forecasting.pipeline import forecast_store
+from demandiq.ingestion.analyses import require_analysis
 from demandiq.ingestion.m5_pipeline import ingest_store
-from demandiq.ingestion.registry import get_adapters
+from demandiq.ingestion.pipeline import ingest_dataset
+from demandiq.ingestion.registry import DATASETS, get_adapters
 from demandiq.logging_config import configure_logging
 
 logger = logging.getLogger("demandiq")
+
+# These read the converted M5 stores and forecast units sold.
+DEMAND_COMMANDS = (
+    "explore", "build-features", "forecast", "train-models", "backtest", "backtest-weekly",
+    "forecast-quantiles", "backtest-lstm", "evaluate-holdout",
+)
+# Command: the analysis it performs, the dataset it is written for, the function and the help text.
+MARKET_COMMANDS = {
+    "segment-customers": (
+        "rfm_analysis", market_reports.RETAIL, market_reports.segment_customers,
+        "group customers by recency, frequency and net value"),
+    "retention": (
+        "retention_analysis", market_reports.RETAIL, market_reports.report_retention,
+        "measure how many customers buy again, by monthly cohort"),
+    "returns": (
+        "return_analysis", market_reports.RETAIL, market_reports.report_returns,
+        "rank products by net revenue and return rate"),
+    "baskets": (
+        "basket_analysis", market_reports.GROCERY, market_reports.report_baskets,
+        "find products that are ordered together"),
+    "reorders": (
+        "reorder_behavior", market_reports.GROCERY, market_reports.report_reorders,
+        "describe reorder rates, basket sizes and days between orders"),
+}
 
 
 def main(argv: Sequence[str] = ()) -> int:
@@ -44,6 +79,14 @@ def main(argv: Sequence[str] = ()) -> int:
     commands = parser.add_subparsers(dest="command")
     quality = commands.add_parser("quality", help="write a data quality report")
     quality.add_argument("path", nargs="?", type=Path, help="default: the configured dataset")
+    ingest = commands.add_parser("ingest", help="convert a dataset to Parquet")
+    market = [
+        commands.add_parser(name, help=help_text)
+        for name, (_, _, _, help_text) in MARKET_COMMANDS.items()]
+    for command in (quality, ingest, *market):
+        command.add_argument(
+            "--dataset", metavar="NAME",
+            help=f"{', '.join(DATASETS)} (default: the configured dataset)")
     commands.add_parser("ingest-m5", help="convert the configured M5 stores to Parquet")
     commands.add_parser("explore", help="summarize the converted stores in tables and charts")
     commands.add_parser("build-features", help="create features for the converted stores")
@@ -64,7 +107,13 @@ def main(argv: Sequence[str] = ()) -> int:
         settings = load_settings()
         configure_logging(settings.log_level)
         if args.command == "quality":
-            return report_quality(settings, args.path)
+            return report_quality(settings.for_dataset(args.dataset), args.path)
+        if args.command == "ingest":
+            return ingest_configured(settings.for_dataset(args.dataset))
+        if args.command in MARKET_COMMANDS:
+            return analyze_market(settings.for_dataset(args.dataset), args.command)
+        if args.command in DEMAND_COMMANDS:
+            check_demand_dataset(settings, args.command)
         if args.command == "ingest-m5":
             return ingest_m5(settings)
         if args.command == "explore":
@@ -110,6 +159,43 @@ def report_quality(settings: Settings, path: Path | None) -> int:
             logger.info("Report written to %s", written)
         passed = passed and report.passed
     return 0 if passed else 1
+
+
+def ingest_configured(settings: Settings) -> int:
+    if settings.dataset == "m5":
+        return ingest_m5(settings)
+    started = time.perf_counter()
+    outputs, report = ingest_dataset(settings)
+    print(report.to_text())
+    for output in outputs:
+        logger.info("Saved %s (%.1f MB)", output, output.stat().st_size / 1e6)
+    logger.info("Converted %s in %.1f seconds", settings.dataset, time.perf_counter() - started)
+    return 0
+
+
+def analyze_market(settings: Settings, command: str) -> int:
+    analysis, dataset, run, _ = MARKET_COMMANDS[command]
+    require_analysis(settings.dataset, analysis)
+    if settings.dataset != dataset:
+        raise ConfigurationError(
+            f"{command} reads {dataset} only and cannot use {settings.dataset} yet. "
+            f"Use --dataset {dataset}")
+    started = time.perf_counter()
+    directory, summary = run(settings)
+    print(summary)
+    logger.info("Saved %s in %.1f seconds", directory, time.perf_counter() - started)
+    return 0
+
+
+def check_demand_dataset(settings: Settings, command: str) -> None:
+    """Refuse other datasets, rather than silently using M5. The default, csv, is allowed."""
+    if settings.dataset in ("csv", "m5"):
+        return
+    require_analysis(settings.dataset, "demand_forecasting")
+    raise ConfigurationError(
+        f"{command} reads converted M5 stores only and cannot use {settings.dataset} yet. "
+        "Set DEMANDIQ_DATASET=m5"
+    )
 
 
 def ingest_m5(settings: Settings) -> int:

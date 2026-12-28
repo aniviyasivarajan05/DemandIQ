@@ -7,7 +7,9 @@ import numpy as np
 import pandas as pd
 
 from demandiq.errors import DatasetError
-from demandiq.ingestion.base import DatasetAdapter, csv_errors, read_csv, read_header
+from demandiq.ingestion.base import (
+    DatasetAdapter, csv_errors, read_csv, read_header, require_columns,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +80,7 @@ class M5Adapter(DatasetAdapter):
         """Return the store's wide sales rows and the names of the daily columns."""
         path = self.path / SALES_FILE
         header = read_header(path)
-        _require(path, header, PRODUCT_COLUMNS)
+        require_columns(path, header, PRODUCT_COLUMNS)
         days = [name for name in header if name.startswith("d_")]
         if not days:
             raise DatasetError(f"{path} has no daily sales columns (d_1, d_2, ...)")
@@ -94,7 +96,8 @@ class M5Adapter(DatasetAdapter):
         """Return one row per daily sales column, in the same order."""
         path = self.path / CALENDAR_FILE
         calendar = read_csv(path)
-        _require(path, calendar.columns, ["d", "date", "wm_yr_wk", *EVENT_COLUMNS, snap_column])
+        require_columns(
+            path, calendar.columns, ["d", "date", "wm_yr_wk", *EVENT_COLUMNS, snap_column])
         if calendar["d"].duplicated().any():
             raise DatasetError(f"{path} lists a day more than once in column d")
         known = set(calendar["d"])
@@ -119,7 +122,7 @@ class M5Adapter(DatasetAdapter):
     def _read_prices(self, products: pd.Series, weeks: pd.Series) -> np.ndarray:
         """Return a product by date matrix of weekly prices, NaN where none is recorded."""
         path = self.path / PRICES_FILE
-        _require(path, read_header(path), PRICE_COLUMNS)
+        require_columns(path, read_header(path), PRICE_COLUMNS)
         prices, _ = _read_store_rows(path, self.store, PRICE_COLUMNS, 1_000_000)
         numbers = pd.to_numeric(prices["sell_price"], errors="coerce").astype("float64")
         invalid = numbers.isna() & prices["sell_price"].notna()
@@ -158,9 +161,3 @@ def _read_store_rows(
                 stores.update(chunk["store_id"].dropna().astype(str).unique())
                 kept.append(chunk.loc[chunk["store_id"] == store, columns])
     return pd.concat(kept, ignore_index=True), stores
-
-
-def _require(path: Path, found, required: list[str]) -> None:
-    absent = [name for name in required if name not in found]
-    if absent:
-        raise DatasetError(f"{path} is missing required columns: {', '.join(absent)}")

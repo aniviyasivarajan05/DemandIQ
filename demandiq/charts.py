@@ -82,6 +82,22 @@ def line_chart(table, x: str, y: str) -> go.Figure:
     return style_chart(figure, 300)
 
 
+def heatmap(table: pd.DataFrame, number: str) -> go.Figure:
+    """One cell per row and column of the table, darker for higher values, each with its value."""
+    values = table.astype("float64")
+    text = [["" if pd.isna(value) else f"{value:{number}}" for value in row]
+            for row in values.to_numpy()]
+    figure = go.Figure(go.Heatmap(
+        x=values.columns.astype(str), y=values.index.astype(str), z=values.to_numpy(), text=text,
+        texttemplate="%{text}", colorscale=[[0, "#ffffff"], [1, BLUE]], showscale=False,
+        zmin=0, xgap=2, ygap=2, hoverongaps=False,
+        hovertemplate="%{y}, %{x}: %{text}<extra></extra>", textfont={"color": INK},
+    ))
+    figure.update_xaxes(type="category", side="top", showgrid=False)
+    figure.update_yaxes(type="category", autorange="reversed", showgrid=False, ticksuffix="  ")
+    return style_chart(figure, 80 + 28 * max(len(table), 3))
+
+
 def style_chart(figure: go.Figure, height: int) -> go.Figure:
     return figure.update_layout(
         height=height, margin={"l": 10, "r": 50, "t": 30, "b": 30}, showlegend=False,

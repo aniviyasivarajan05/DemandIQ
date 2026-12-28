@@ -14,7 +14,11 @@ class DatasetError(DemandIQError):
 
 
 class DataValidationError(DatasetError):
-    """A dataset was read but its contents break the common sales format."""
+    """A dataset was read but its contents break its table format."""
+
+
+class UnsupportedAnalysisError(DemandIQError):
+    """A dataset does not record what an analysis needs."""
 
 
 class ReconciliationError(DatasetError):

@@ -1,7 +1,7 @@
 """Application settings, read from environment variables and an optional .env file."""
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from dotenv import dotenv_values
@@ -36,6 +36,16 @@ class Settings:
         if self.dataset == "m5":
             return self.dataset_path
         return self.data_dir / "raw" / "m5"
+
+    def for_dataset(self, dataset: str | None) -> "Settings":
+        """Return settings that use another dataset from its default location.
+
+        The configured path belongs to the configured dataset, so it is not carried over.
+        """
+        dataset = (dataset or self.dataset).strip().lower()
+        if dataset == self.dataset:
+            return self
+        return replace(self, dataset=dataset, dataset_path=self.data_dir / "raw" / dataset)
 
     @property
     def reports_dir(self) -> Path:

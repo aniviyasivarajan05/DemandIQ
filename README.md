@@ -2,7 +2,7 @@
 
 DemandIQ is a Python application for retail demand forecasting and inventory optimization.
 
-The project is in active development. Data validation, M5 ingestion, exploratory analysis,
+The project is in active development. Data validation, dataset ingestion, exploratory analysis,
 feature engineering, statistical and machine learning forecasting, rolling backtests and
 prediction intervals are available now; inventory features are on the [roadmap](#roadmap).
 
@@ -11,8 +11,11 @@ prediction intervals are available now; inventory features are on the [roadmap](
 - **Common sales format:** one schema for daily sales by store and product, with optional
   price, promotion and category fields.
 - **Dataset adapters:** a small base class for converting source datasets to the common
-  format. Adapters are included for the M5 Forecasting dataset and for CSV files that
-  already use the common column names.
+  format, or to a format of their own when they record something else. Adapters are included for
+  M5, Favorita, Rossmann, Online Retail II, Instacart and CSV files that already use the common
+  column names.
+- **Supported analyses:** each dataset states what it can be used for, and other uses are refused
+  with the reason.
 - **M5 ingestion pipeline:** converts selected stores to Parquet with prices, events and SNAP
   days, then reconciles the saved file against the raw data.
 - **Validation:** checks for missing columns and values, invalid types and dates, negative
@@ -36,6 +39,10 @@ prediction intervals are available now; inventory features are on the [roadmap](
 - **Final evaluation:** frozen models and intervals scored once on a reserved test period.
 - **Transparent preprocessing:** optional cleaning that reports every changed cell and
   dropped row with counts. Conflicting rows raise an error instead of being guessed at.
+- **Customer analysis:** recency, frequency and net value per customer, rule-based segments, K-means
+  clusters, monthly cohort retention, and products by net revenue and return rate.
+- **Basket analysis:** product pairs with support, confidence and lift, checked in separate orders, and
+  reorder rates by product, aisle and department.
 - **Data quality reports:** JSON for automation and plain text for review.
 - **Configuration:** settings from environment variables or a `.env` file.
 
@@ -50,9 +57,9 @@ source file -> dataset adapter -> validation -> typed sales data
 | Path | Responsibility |
 | --- | --- |
 | `demandiq/config.py` | Settings and their validation |
-| `demandiq/ingestion/` | Dataset adapters, preprocessing and the M5 pipeline |
-| `demandiq/validation/` | Common sales format, checks and quality reports |
-| `demandiq/analytics/` | Exploratory tables, summary and charts |
+| `demandiq/ingestion/` | Dataset adapters, preprocessing, conversion pipelines and supported analyses |
+| `demandiq/validation/` | Table formats, checks and quality reports |
+| `demandiq/analytics/` | Exploration, customer, return, basket and reorder analyses |
 | `demandiq/features/` | Feature engineering |
 | `demandiq/forecasting/` | Statistical, machine learning and LSTM models and their pipelines |
 | `demandiq/evaluation/` | Forecast accuracy metrics, rolling backtests and interval coverage |
@@ -83,7 +90,7 @@ To change settings, copy `.env.example` to `.env` and edit it:
 | --- | --- | --- |
 | `DEMANDIQ_DATA_DIR` | `data` | Location of datasets and reports |
 | `DEMANDIQ_LOG_LEVEL` | `INFO` | Logging detail |
-| `DEMANDIQ_DATASET` | `csv` | Dataset adapter for quality reports: `csv` or `m5` |
+| `DEMANDIQ_DATASET` | `csv` | Dataset for `quality` and `ingest`: `csv`, `m5`, `favorita`, `rossmann`, `online_retail_ii` or `instacart` |
 | `DEMANDIQ_DATASET_PATH` | `raw/<dataset>` in the data directory | Dataset file or directory |
 | `DEMANDIQ_M5_STORES` | `CA_1` | M5 stores to process, separated by commas |
 | `DEMANDIQ_FORECAST_HORIZON` | `28` | Days ahead to forecast, from 1 to 329 |
@@ -139,6 +146,149 @@ names and types, `snap` and `is_listed`.
 - Row, product and unit counts, the date range, duplicates and prices are recalculated from the
   raw files and compared with the saved file. On any mismatch the command fails and the previous
   output is kept.
+
+### Other datasets
+
+One command converts any dataset. Without `--dataset` it uses `DEMANDIQ_DATASET`:
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq ingest --dataset favorita
+```
+
+Place the files in `data/raw/<dataset>/`. Outputs and quality reports are saved to
+`data/processed/`. `ingest --dataset m5` does the same as `ingest-m5`. With another dataset,
+`DEMANDIQ_DATASET_PATH` is not used, because it belongs to the configured one.
+
+| Dataset | Source | Files used | One row is |
+| --- | --- | --- | --- |
+| `favorita` | [Store Sales - Time Series Forecasting](https://www.kaggle.com/competitions/store-sales-time-series-forecasting) | `train.csv`, `stores.csv`, `transactions.csv`, `holidays_events.csv` | Units of a product family per store and day |
+| `rossmann` | [Rossmann Store Sales](https://www.kaggle.com/competitions/rossmann-store-sales) | `train.csv`, `store.csv` | Revenue of a store per day |
+| `online_retail_ii` | [UCI Online Retail II](https://archive.ics.uci.edu/dataset/502/online+retail+ii) | `online_retail_II.xlsx`, both sheets | An invoice line |
+| `instacart` | Instacart Market Basket Analysis (Kaggle) | `orders.csv`, `order_products__prior.csv`, `order_products__train.csv`, `products.csv`, `aisles.csv`, `departments.csv` | Three tables: an order, an item in an order, a product |
+
+Check the terms of each source before using or sharing the data. The files are not part of this
+repository.
+
+Only Favorita uses the common sales format. The other datasets keep formats of their own, and
+fields that a source does not have are never filled in. What the data of each dataset allows (not
+every analysis is available in the application yet):
+
+| Analysis | `m5` | `favorita` | `rossmann` | `online_retail_ii` | `instacart` |
+| --- | --- | --- | --- | --- | --- |
+| Demand forecasting | Yes | Yes, per family | No | No | No |
+| Inventory planning | Yes | No | No | No | No |
+| Revenue forecasting | Yes | No | Yes | No | No |
+| Price analysis | Yes | No | No | Yes | No |
+| Promotion analysis | No | Yes | Yes | No | No |
+| Recency, frequency and monetary value (RFM) | No | No | No | Yes | No |
+| Basket analysis | No | No | No | Yes | Yes |
+| Reorder behavior | No | No | No | Yes | Yes |
+| Retention analysis | No | No | No | Yes | No |
+| Return analysis | No | No | No | Yes | No |
+
+`require_analysis(dataset, analysis)` in `demandiq/ingestion/analyses.py` raises an error with the
+reason for anything else. The forecasting commands work on converted M5 stores and refuse to run
+when another dataset is configured.
+
+**Favorita**
+
+- `product_id` is a product family. `units_sold` can be fractional. There are no prices.
+- `promoted_items` counts promoted items in the family. The yes/no `promotion` column stays empty.
+- `transactions` is the store's total for the day, repeated for every family, so never sum it across
+  families. It is known only afterwards, so it is not a valid input for forecasts.
+- `is_holiday` covers national holidays and those of the store's own state or city. A holiday that was
+  moved counts on its new date; the original date is named in `transferred_holiday`.
+- Zero units can mean that a store was closed or not yet open. There are no rows for 25 December.
+
+**Rossmann**
+
+- `revenue` is money, not units. There is no `units_sold` column, so it cannot be used as demand.
+- `is_open` is false on closed days, whose zero revenue is not zero demand.
+- 181 stores have missing days, mostly from July to December 2014. They are not filled.
+
+**Online Retail II**
+
+- Both sheets contain 1 to 9 December 2010. The adapter checks that the 22,523 rows are identical
+  and keeps one copy. If they differ, it stops.
+- All other lines are kept and marked. `line_type` is `sale`, `cancellation`, `stock_adjustment` or
+  `debt_adjustment`; `code_type` separates products from postage, fees, vouchers and similar codes.
+  `is_return`, `is_zero_price`, `is_missing_customer` and `is_repeated_line` mark further cases.
+- For product sales, use `line_type` `sale` with `code_type` `product`. 22.5% of lines have no customer.
+
+**Instacart**
+
+- There are no dates, prices or quantities. `order_number` gives the sequence of one user's orders,
+  and `days_since_prior_order` stops at 30.
+- Items are read and saved in chunks. Orders in the `test` set have no items.
+
+Every conversion is compared with totals calculated separately from the raw files, and with the size
+of the published dataset. On any difference the command fails and keeps the previous output.
+
+### Customer and product analysis
+
+Each analysis has one command and works on one converted dataset. Any other dataset is refused with the
+reason.
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq segment-customers --dataset online_retail_ii
+.\.venv\Scripts\python.exe -m demandiq retention --dataset online_retail_ii
+.\.venv\Scripts\python.exe -m demandiq returns --dataset online_retail_ii
+.\.venv\Scripts\python.exe -m demandiq baskets --dataset instacart
+.\.venv\Scripts\python.exe -m demandiq reorders --dataset instacart
+```
+
+Tables, `summary.md` and `report.html` are saved to `data/reports/<dataset>/<analysis>/`. The results
+describe patterns, not causes. The customers of Online Retail II and the users of Instacart are different
+people and are never combined.
+
+**Customer value.** Recency is the number of days from the last purchase to 2011-12-10, the day after the
+last transaction. Frequency is the number of orders. Net value is sales minus cancellations and returns.
+
+- Lines without a customer ID (233,126 product lines, £2.57 million net) and lines that are not products
+  (5,813 lines, -£0.07 million net) are left out. The rest is 86.8% of the total net value.
+- The source does not link cancellations to orders. A cancellation is matched to the latest earlier sale
+  with the same customer, product, price and quantity. An order cancelled completely is not a purchase.
+  Other cancellations only lower the net value.
+
+**Segments.** The first rule that applies decides. "Active" means a purchase in the last 90 days.
+
+| Segment | Rule | Customers | Share of net value |
+| --- | --- | --- | --- |
+| New | First purchase in the last 90 days | 591 (10.1%) | 2.3% |
+| Champions | Active, at least 10 orders, net value in the top 20% | 708 (12.1%) | 60.9% |
+| Loyal | Active, at least 4 orders | 1,087 (18.6%) | 15.1% |
+| Occasional | Active, fewer than 4 orders | 490 (8.4%) | 2.6% |
+| At risk | Last purchase 91 to 365 days ago, at least 4 orders | 544 (9.3%) | 8.5% |
+| Cooling off | Last purchase 91 to 365 days ago, fewer than 4 orders | 830 (14.2%) | 3.3% |
+| Lost | Last purchase more than 365 days ago | 1,589 (27.2%) | 7.2% |
+
+The names are labels for these rules, not predictions. The limits are chosen by judgement.
+
+**Clusters.** K-means runs on standardised logarithms of the same three values, for 2 to 8 clusters and ten
+seeds each. The best silhouette wins among counts with at least 3 clusters, a mean agreement between seeds
+of at least 0.9 and at least 5% of customers in every cluster. This selects four clusters. Their
+silhouette of 0.37 is weak: they divide a continuous spread and are not distinct types. Two clusters
+score 0.44 but only separate active from inactive customers. Agreement with the segments is partial
+(adjusted Rand index 0.35), so the rule-based segments, which are easier to explain, are the main result.
+The 57 outliers, possibly wholesale buyers, hold 28.5% of net value.
+
+**Retention.** Of customers first seen after December 2009, 20.9% bought again one month later, 18.4% after
+six months and 18.4% after twelve. The December 2009 cohort is reported separately because it includes
+earlier customers, and the incomplete last month is left out of averages.
+
+**Returns.** Return rates are units cancelled or returned per unit sold, ranked for products in at least 50
+orders. `largest_return_share` shows when a single cancellation decides the rate, which is so for 12 of the
+15 highest.
+
+**Baskets.** Pairs are counted with sparse matrices in the prior orders and kept only from 1,000 orders.
+Support is the share of orders with both products, confidence the share of orders with one that also have
+the other, and lift the support divided by what independent products would give. Of 11,318 pairs with a
+lift above 1, 91.9% are confirmed in the train orders, with an approximate 95% interval above 1. Those are
+later orders of the same users, so they show that pairs persist, not that they hold for other people.
+The highest lifts are mostly varieties of one product.
+
+**Reorders.** 59.0% of items had been ordered before by the same user. `days_since_prior_order` is capped at
+30, so the analysis gives the median and the share at the cap, not a mean.
 
 ### Exploratory analysis
 
@@ -555,6 +705,6 @@ This is one store and one 28-day period, so small differences between models are
 
 ## Roadmap
 
-- Ingestion for further public retail datasets
+- Pricing and promotion analysis
 - Inventory policies, replenishment and scenario simulation
 - API, interactive dashboard and container deployment

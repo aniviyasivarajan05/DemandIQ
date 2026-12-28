@@ -5,9 +5,9 @@ from pathlib import Path
 import pandas as pd
 
 from demandiq.analytics.exploration import explore
+from demandiq.analytics.output import write_report
 from demandiq.charts import bar_chart, line_chart, render_page, signed_share
 from demandiq.config import Settings
-from demandiq.errors import DatasetError
 from demandiq.storage import load_processed
 
 
@@ -17,14 +17,7 @@ def explore_store(settings: Settings, store: str) -> tuple[Path, str]:
     tables = explore(load_processed(settings, name))
     summary = summarize(store, tables)
     directory = settings.reports_dir / name
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-        for table_name, table in tables.items():
-            table.to_csv(directory / f"{table_name}.csv", index=False)
-        (directory / "summary.md").write_text(summary, encoding="utf-8")
-        (directory / "report.html").write_text(to_html(store, summary, tables), encoding="utf-8")
-    except OSError as exc:
-        raise DatasetError(f"Cannot write the report to {directory}: {exc}") from exc
+    write_report(directory, tables, summary, to_html(store, summary, tables))
     return directory, summary
 
 

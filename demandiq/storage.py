@@ -15,14 +15,22 @@ def processed_path(settings: Settings, name: str) -> Path:
     return settings.processed_dir / f"{name}.parquet"
 
 
-def load_processed(settings: Settings, name: str) -> pd.DataFrame:
+def load_processed(
+    settings: Settings, name: str, columns: list[str] | None = None,
+    filters: list[tuple] | None = None,
+) -> pd.DataFrame:
+    """Read a converted dataset, or only some of its columns and rows."""
     path = processed_path(settings, name)
     if not path.is_file():
+        command = "ingest-m5"
+        if not name.startswith("m5_"):
+            # The Instacart files are named after the dataset and the table.
+            command = f"ingest --dataset {'instacart' if name.startswith('instacart') else name}"
         raise DatasetError(
-            f"Processed data not found: {path}. Run `python -m demandiq ingest-m5` first"
+            f"Processed data not found: {path}. Run `python -m demandiq {command}` first"
         )
     try:
-        return pd.read_parquet(path)
+        return pd.read_parquet(path, columns=columns, filters=filters)
     except (OSError, pa.ArrowException) as exc:
         raise DatasetError(f"Cannot read {path}: {exc}") from exc
 

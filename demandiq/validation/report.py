@@ -2,15 +2,18 @@
 
 import json
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
 
 from demandiq.errors import DatasetError
-from demandiq.validation.checks import Issue, absent_optional_columns, validate_sales
-from demandiq.validation.schema import ParsedSales, parse_sales
+from demandiq.validation.checks import Issue, absent_optional_columns, validate_table
+from demandiq.validation.schema import SALES, ParsedSales, TableFormat, parse_table
+
+# Left out of the JSON when empty: only some datasets have them.
+DATASET_FIELDS = ("figures", "expected", "limits", "supported_analyses")
 
 
 @dataclass(frozen=True)
@@ -26,7 +29,10 @@ class Change:
 
 @dataclass(frozen=True)
 class Reconciliation:
-    """One figure calculated separately from the raw files and from the saved output."""
+    """One figure calculated separately from the raw files and from the saved output.
+
+    In QualityReport.expected, `raw` is the published figure and `output` the one found.
+    """
 
     name: str
     raw: int | float | str
@@ -44,14 +50,18 @@ class QualityReport:
     rows: int
     columns: tuple[str, ...]
     absent_optional_columns: tuple[str, ...]
-    stores: int
-    products: int
+    stores: int | None  # None when the format does not have this column.
+    products: int | None
     first_date: str | None
     last_date: str | None
     issues: tuple[Issue, ...]
     changes: tuple[Change, ...] = ()
     rows_after_changes: int | None = None
     reconciliation: tuple[Reconciliation, ...] = ()
+    figures: dict[str, int | float | str] = field(default_factory=dict)
+    expected: tuple[Reconciliation, ...] = ()
+    limits: tuple[str, ...] = ()
+    supported_analyses: tuple[str, ...] = ()
 
     @property
     def errors(self) -> list[Issue]:
@@ -59,13 +69,18 @@ class QualityReport:
 
     @property
     def passed(self) -> bool:
-        return not self.errors and all(item.matches for item in self.reconciliation)
+        return not self.errors and all(
+            item.matches for item in (*self.reconciliation, *self.expected))
 
     def with_changes(self, changes: list[Change], rows: int) -> "QualityReport":
         return replace(self, changes=tuple(changes), rows_after_changes=rows)
 
     def to_json(self) -> str:
-        return json.dumps({"passed": self.passed, **asdict(self)}, indent=2)
+        content = asdict(self)
+        for name in DATASET_FIELDS:
+            if not content[name]:
+                del content[name]
+        return json.dumps({"passed": self.passed, **content}, indent=2)
 
     def to_text(self) -> str:
         warnings = len(self.issues) - len(self.errors)
@@ -76,10 +91,12 @@ class QualityReport:
             f"Result:     {'PASSED' if self.passed else 'FAILED'} "
             f"({len(self.errors)} error(s), {warnings} warning(s))",
             f"Rows:       {self.rows}",
-            f"Stores:     {self.stores}",
-            f"Products:   {self.products}",
-            f"Dates:      {self.first_date or 'none'} to {self.last_date or 'none'}",
         ]
+        if self.stores is not None:
+            lines.append(f"Stores:     {self.stores}")
+        if self.products is not None:
+            lines.append(f"Products:   {self.products}")
+        lines.append(f"Dates:      {self.first_date or 'none'} to {self.last_date or 'none'}")
         if self.absent_optional_columns:
             lines.append(f"Not provided (optional): {', '.join(self.absent_optional_columns)}")
         lines += ["", "Issues (row 1 is the first row after the header):"]
@@ -92,12 +109,24 @@ class QualityReport:
             if not self.changes:
                 lines.append("  none")
             lines.append(f"  Rows: {self.rows} before, {self.rows_after_changes} after")
-        if self.reconciliation:
-            lines += ["", "Reconciliation (raw files / saved output):"]
-            lines += [
-                f"  [{'OK' if item.matches else 'MISMATCH'}] {item.name}: {item.raw} / {item.output}"
-                for item in self.reconciliation
-            ]
+        if self.figures:
+            lines += ["", "Contents:"]
+            lines += [f"  {name}: {value}" for name, value in self.figures.items()]
+        for title, items in (
+            ("Reconciliation (raw files / saved output):", self.reconciliation),
+            ("Expected size of the dataset (published / found):", self.expected),
+        ):
+            if items:
+                lines += ["", title]
+                lines += [
+                    f"  [{'OK' if item.matches else 'MISMATCH'}] "
+                    f"{item.name}: {item.raw} / {item.output}"
+                    for item in items
+                ]
+        if self.limits:
+            lines += ["", "Usage limits:", *(f"  - {limit}" for limit in self.limits)]
+        if self.supported_analyses:
+            lines += ["", f"Supported analyses: {', '.join(self.supported_analyses)}"]
         return "\n".join(lines) + "\n"
 
     def write(self, directory: Path) -> tuple[Path, Path]:
@@ -119,19 +148,25 @@ def build_report(
     source: Path | str,
     parsed: ParsedSales | None = None,
     extra_columns: Sequence[str] = (),
+    table_format: TableFormat = SALES,
 ) -> QualityReport:
-    parsed = parsed or parse_sales(frame)
-    dates = parsed.values["date"].dropna()
+    parsed = parsed or parse_table(frame, table_format)
+    times = [column.name for column in table_format.columns if column.kind in ("date", "datetime")]
+    dates = parsed.values[times[0]].dropna() if times else pd.Series(dtype="datetime64[ns]")
+
+    def distinct(name):
+        return int(parsed.values[name].nunique()) if name in parsed.values else None
+
     return QualityReport(
         dataset=dataset,
         source=str(source),
         generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         rows=len(frame),
         columns=tuple(map(str, frame.columns)),
-        absent_optional_columns=tuple(absent_optional_columns(frame)),
-        stores=int(parsed.values["store_id"].nunique()),
-        products=int(parsed.values["product_id"].nunique()),
+        absent_optional_columns=tuple(absent_optional_columns(frame, table_format)),
+        stores=distinct("store_id"),
+        products=distinct("product_id"),
         first_date=None if dates.empty else dates.min().date().isoformat(),
         last_date=None if dates.empty else dates.max().date().isoformat(),
-        issues=tuple(validate_sales(frame, parsed, extra_columns)),
+        issues=tuple(validate_table(frame, table_format, parsed, extra_columns)),
     )
