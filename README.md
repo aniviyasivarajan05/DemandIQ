@@ -3,8 +3,8 @@
 DemandIQ is a Python application for retail demand forecasting and inventory optimization.
 
 The project is in active development. Data validation, M5 ingestion, exploratory analysis,
-feature engineering, and statistical and machine learning forecasting are available now;
-inventory features are on the [roadmap](#roadmap).
+feature engineering, statistical and machine learning forecasting, and rolling backtests are
+available now; inventory features are on the [roadmap](#roadmap).
 
 ## Features
 
@@ -25,6 +25,8 @@ inventory features are on the [roadmap](#roadmap).
   compared on identical products and dates in a validation period.
 - **Machine learning forecasting:** Random Forest, XGBoost and LightGBM models trained across all
   products, tuned before the validation period and compared with the statistical models.
+- **Rolling backtests:** every model refitted before each of five past periods, with a report on
+  accuracy, stability, bias and run time. Interrupted runs resume safely.
 - **Transparent preprocessing:** optional cleaning that reports every changed cell and
   dropped row with counts. Conflicting rows raise an error instead of being guessed at.
 - **Data quality reports:** JSON for automation and plain text for review.
@@ -46,7 +48,8 @@ source file -> dataset adapter -> validation -> typed sales data
 | `demandiq/analytics/` | Exploratory tables, summary and charts |
 | `demandiq/features/` | Feature engineering |
 | `demandiq/forecasting/` | Statistical and machine learning models and their pipelines |
-| `demandiq/evaluation/` | Forecast accuracy metrics |
+| `demandiq/evaluation/` | Forecast accuracy metrics and rolling backtests |
+| `demandiq/charts.py` | Charts and the HTML page used by the reports |
 | `demandiq/storage.py` | Reading and safely replacing pipeline files |
 | `demandiq/__main__.py` | Command line interface |
 | `tests/` | Automated tests and small sample files |
@@ -205,7 +208,7 @@ Validation results for store CA_1, 2016-03-28 to 2016-04-24:
 
 These come from a single 28-day period, so small differences between models are not conclusive.
 WAPE is total absolute error divided by total units sold. The metrics file also has MAE, RMSE,
-RMSSE and bias (positive means over-forecasting).
+MASE, RMSSE and bias (positive means over-forecasting).
 
 ### Machine learning forecasting
 
@@ -247,6 +250,49 @@ have a lower RMSE and are more accurate for high-volume products, but less accur
 ones. ARIMA is the most accurate on the product sample by RMSSE and WAPE. The differences are small
 and come from one 28-day period.
 
+### Rolling backtest
+
+Run `train-models` first, then:
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq backtest
+```
+
+The backtest covers five consecutive forecast horizons ending just before the final test period,
+which stays unused. Before each one, every model is refitted on earlier sales only. The machine
+learning models keep their saved settings and number of rounds. MASE and RMSSE divide errors by the
+typical day-to-day change in each product's earlier sales; products whose sales never changed have
+no such scale, so they are left out and counted.
+
+Each window is saved to `data/backtests/m5_<store>/windows/` when it finishes. Running the command
+again continues from there, and repeats any window whose data, settings, code or library versions
+have changed. The same directory holds `summary.txt`, `report.html` with charts, and CSV tables by
+window, category, sales volume and forecast week. One store takes about 14 minutes.
+
+Results for store CA_1, 2015-12-07 to 2016-04-24, as mean and standard deviation over the four
+windows that were not used for tuning:
+
+| Model | RMSSE, all products | WAPE, all products | Bias, all products | RMSSE, sample | Seconds per window |
+| --- | --- | --- | --- | --- | --- |
+| `moving_average_28` | 0.687 (0.018) | 77.5% | -2.4% | 0.714 (0.031) | 0.1 |
+| `lightgbm` | 0.692 (0.020) | 76.9% | -2.3% | 0.716 (0.031) | 16 |
+| `xgboost` | 0.694 (0.018) | 77.3% | -1.8% | 0.719 (0.030) | 33 |
+| `random_forest` | 0.703 (0.015) | 79.6% | +0.4% | 0.725 (0.027) | 65 |
+| `seasonal_naive` | 0.903 (0.029) | 91.6% | -0.9% | 0.932 (0.025) | 0.1 |
+| `naive` | 0.909 (0.036) | 104.3% | +23.2% | 0.959 (0.043) | 0.1 |
+| `ets` | not run | not run | not run | 0.710 (0.027) | 4, sample only |
+| `arima` | not run | not run | not run | 0.710 (0.026) | 38, sample only |
+
+The recommended model is `moving_average_28`. The rule, set before the results were known, takes the
+fastest model within 1% of the lowest mean RMSSE, if its average bias is at most 5%. The leading
+models are very close. LightGBM has the lowest WAPE and a 7% lower RMSE than the moving average, so
+it is the better choice where large errors on high-volume products matter most.
+
+The machine learning settings were chosen on the window starting 2016-02-29, which is why it is left
+out of these averages. That window is also later than three of the others, so the settings were not
+chosen using only data available at those times. Five windows covering five months do not
+represent a whole year.
+
 ### Input format
 
 | Column | Required | Values |
@@ -268,7 +314,6 @@ and come from one 28-day period.
 ## Roadmap
 
 - Ingestion for further public retail datasets
-- Rolling backtests over several periods
 - Prediction intervals with coverage checks
 - Inventory policies, replenishment and scenario simulation
 - API, interactive dashboard and container deployment

@@ -5,7 +5,7 @@ import pytest
 from demandiq.__main__ import main
 from demandiq.config import load_settings
 from demandiq.errors import DataValidationError
-from demandiq.evaluation.metrics import rmsse_scale, score
+from demandiq.evaluation.metrics import mase_scale, rmsse_scale, score
 from demandiq.forecasting import run
 from demandiq.forecasting.models import (
     FITTED_MODELS, SIMPLE_MODELS, Arima, Ets, MovingAverage, Naive, SeasonalNaive,
@@ -113,7 +113,8 @@ def test_metrics_match_hand_calculation():
     })
     # Errors are +1, -1, +2 and +4.
     forecasts = actuals.assign(model="m", forecast=[3.0, 3.0, 2.0, 8.0]).drop(columns="units_sold")
-    scales = pd.DataFrame({"store_id": "S1", "product_id": ["A", "B"], "scale": [4.0, 10.0]})
+    scales = pd.DataFrame({"store_id": "S1", "product_id": ["A", "B"], "scale": [4.0, 10.0],
+                           "absolute_scale": [2.0, 4.0]})
     row = score(forecasts, actuals, scales).iloc[0]
     assert row["mae"] == 8 / 4
     assert row["rmse"] == pytest.approx((22 / 4) ** 0.5)
@@ -122,23 +123,30 @@ def test_metrics_match_hand_calculation():
     assert row["bias_share"] == pytest.approx(6 / 10)
     # A: sqrt(1 / 4) = 0.5. B: sqrt(10 / 10) = 1.
     assert row["rmsse"] == pytest.approx(0.75)
+    # A: 1 / 2. B: 3 / 4.
+    assert row["mase"] == pytest.approx(0.625)
 
-    zero = score(forecasts, actuals.assign(units_sold=0.0), scales.assign(scale=[4.0, np.nan])).iloc[0]
+    zero = score(forecasts, actuals.assign(units_sold=0.0), scales.assign(
+        scale=[4.0, np.nan], absolute_scale=[2.0, np.nan])).iloc[0]
     assert np.isnan(zero["wape"]) and np.isnan(zero["bias_share"])
     assert zero["rmsse_excluded"] == 1
+    assert zero["mase"] == 1.5  # Errors 3 and 3 over a scale of 2; the other product is left out.
     assert zero["rmsse"] == pytest.approx((9 / 4) ** 0.5)
 
 
-def test_rmsse_scale():
+def test_error_scales():
     assert rmsse_scale(np.array([1.0, 3.0, 2.0])) == (4 + 1) / 2
+    assert mase_scale(np.array([1.0, 3.0, 2.0])) == (2 + 1) / 2
     for history in ([5.0], [3.0, 3.0, 3.0], [0.0, 0.0]):
         assert np.isnan(rmsse_scale(np.array(history)))
+        assert np.isnan(mase_scale(np.array(history)))
 
 
 def test_models_must_cover_the_same_rows():
     sales = make_sales(range(120))
     forecasts, _ = run_models(make_series(sales, ORIGIN), SIMPLE_MODELS, ORIGIN, 5)
-    scales = pd.DataFrame({"store_id": ["S1"], "product_id": ["P1"], "scale": [1.0]})
+    scales = pd.DataFrame({"store_id": ["S1"], "product_id": ["P1"], "scale": [1.0],
+                           "absolute_scale": [1.0]})
     assert len(score(forecasts, sales, scales)) == 3
     with pytest.raises(DataValidationError, match="same products and dates"):
         score(forecasts.iloc[1:], sales, scales)

@@ -21,16 +21,27 @@ def rmsse_scale(history: np.ndarray) -> float:
     return scale if scale > 0 else float("nan")
 
 
+def mase_scale(history: np.ndarray) -> float:
+    """Mean absolute day-to-day change in the history: the MASE denominator.
+
+    It is missing in the same cases as the RMSSE denominator.
+    """
+    if len(history) < 2:
+        return float("nan")
+    scale = float(np.mean(np.abs(np.diff(history))))
+    return scale if scale > 0 else float("nan")
+
+
 def score(forecasts: pd.DataFrame, actuals: pd.DataFrame, scales: pd.DataFrame) -> pd.DataFrame:
     """Return one row of metrics per model.
 
     MAE, RMSE, WAPE and bias pool every product and day. `bias` is the mean of forecast minus
     actual, so a positive value means over-forecasting; `bias_share` divides the total by actual
-    units. WAPE and `bias_share` are missing if nothing was sold. RMSSE is the plain average over
-    products, leaving out those without a scale, which `rmsse_excluded` counts.
+    units. WAPE and `bias_share` are missing if nothing was sold. MASE and RMSSE are plain averages
+    over products, leaving out those without a scale, which `rmsse_excluded` counts.
 
     `actuals` has the columns store_id, product_id, date and units_sold; `scales` has store_id,
-    product_id and scale.
+    product_id, scale (for RMSSE) and absolute_scale (for MASE).
     """
     _require_same_rows(forecasts)
     rows = forecasts.merge(actuals[[*ROW, "units_sold"]], on=ROW, how="left", validate="m:1")
@@ -42,14 +53,17 @@ def score(forecasts: pd.DataFrame, actuals: pd.DataFrame, scales: pd.DataFrame) 
     results = []
     for model, group in rows.groupby("model", sort=False):
         error, sold = group["error"], group["units_sold"].sum()
-        squared = (error**2).groupby([group[name] for name in SERIES]).mean()
-        by_series = squared.rename("mse").reset_index().merge(scales, on=SERIES, how="left")
+        errors = pd.DataFrame({"mse": error**2, "mae": error.abs()})
+        by_series = errors.groupby([group[name] for name in SERIES]).mean().reset_index()
+        by_series = by_series.merge(scales, on=SERIES, how="left")
+        absolute = by_series["absolute_scale"]
+        mase = by_series["mae"] / absolute.where(absolute > 0)
         rmsse = np.sqrt(by_series["mse"] / by_series["scale"].where(by_series["scale"] > 0))
         results.append({
             "model": model, "series": len(by_series), "rows": len(group),
             "mae": error.abs().mean(), "rmse": np.sqrt((error**2).mean()),
             "wape": error.abs().sum() / sold if sold else np.nan,
-            "rmsse": rmsse.mean(), "bias": error.mean(),
+            "mase": mase.mean(), "rmsse": rmsse.mean(), "bias": error.mean(),
             "bias_share": error.sum() / sold if sold else np.nan,
             "rmsse_excluded": int(rmsse.isna().sum()),
         })

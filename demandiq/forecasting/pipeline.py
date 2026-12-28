@@ -9,7 +9,7 @@ import pandas as pd
 
 from demandiq.config import Settings
 from demandiq.errors import DatasetError, DataValidationError
-from demandiq.evaluation.metrics import rmsse_scale, score
+from demandiq.evaluation.metrics import mase_scale, rmsse_scale, score
 from demandiq.forecasting.models import FITTED_MODELS, SIMPLE_MODELS
 from demandiq.forecasting.run import KEY, Series, make_series, run_models
 from demandiq.storage import load_processed, replacing
@@ -139,11 +139,12 @@ def product_groups(sales: pd.DataFrame, products: list[Series]) -> pd.DataFrame:
 
 
 def error_scales(series: list[Series]) -> pd.DataFrame:
-    """The RMSSE denominator of each series."""
+    """The RMSSE and MASE denominators of each series."""
     return pd.DataFrame({
         "store_id": [item.store_id for item in series],
         "product_id": [item.product_id for item in series],
         "scale": [rmsse_scale(item.history) for item in series],
+        "absolute_scale": [mase_scale(item.history) for item in series],
     })
 
 
@@ -179,6 +180,7 @@ def format_metrics(table: pd.DataFrame) -> pd.DataFrame:
         "model": table["model"],
         **{name.upper(): table[name].map("{:.3f}".format) for name in ("mae", "rmse")},
         "WAPE": table["wape"].map("{:.1%}".format),
+        "MASE": table["mase"].map("{:.3f}".format),
         "RMSSE": table["rmsse"].map("{:.3f}".format),
         "bias": table["bias"].map("{:+.3f}".format),
         "bias %": table["bias_share"].map("{:+.1%}".format),

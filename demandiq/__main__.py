@@ -7,6 +7,7 @@ python -m demandiq explore         summarize the converted stores in tables and 
 python -m demandiq build-features  create forecasting features for the converted stores
 python -m demandiq forecast        run and compare the statistical forecasting models
 python -m demandiq train-models    train the machine learning models and compare all models
+python -m demandiq backtest        compare all models over several past periods
 """
 
 import argparse
@@ -20,6 +21,7 @@ from demandiq import __version__
 from demandiq.analytics.report import explore_store
 from demandiq.config import Settings, load_settings
 from demandiq.errors import DemandIQError
+from demandiq.evaluation.backtest import backtest_store
 from demandiq.features.pipeline import build_store_features
 from demandiq.forecasting.ml_pipeline import train_store
 from demandiq.forecasting.pipeline import forecast_store
@@ -41,6 +43,7 @@ def main(argv: Sequence[str] = ()) -> int:
     commands.add_parser("build-features", help="create features for the converted stores")
     commands.add_parser("forecast", help="run and compare the statistical models")
     commands.add_parser("train-models", help="train and compare the machine learning models")
+    commands.add_parser("backtest", help="compare all models over several past periods")
     args = parser.parse_args(argv)
 
     configure_logging()
@@ -59,6 +62,8 @@ def main(argv: Sequence[str] = ()) -> int:
             return forecast(settings)
         if args.command == "train-models":
             return train_models(settings)
+        if args.command == "backtest":
+            return backtest(settings)
         settings.create_directories()
     except DemandIQError as exc:
         logger.error("%s", exc)
@@ -125,6 +130,15 @@ def train_models(settings: Settings) -> int:
     for store in settings.m5_stores:
         started = time.perf_counter()
         directory, summary = train_store(settings, store)
+        print(summary)
+        logger.info("Saved %s in %.1f seconds", directory, time.perf_counter() - started)
+    return 0
+
+
+def backtest(settings: Settings) -> int:
+    for store in settings.m5_stores:
+        started = time.perf_counter()
+        directory, summary = backtest_store(settings, store)
         print(summary)
         logger.info("Saved %s in %.1f seconds", directory, time.perf_counter() - started)
     return 0

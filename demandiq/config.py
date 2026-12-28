@@ -50,6 +50,10 @@ class Settings:
     def models_dir(self) -> Path:
         return self.data_dir / "models"
 
+    @property
+    def backtests_dir(self) -> Path:
+        return self.data_dir / "backtests"
+
     def create_directories(self) -> None:
         try:
             self.m5_dir.mkdir(parents=True, exist_ok=True)
