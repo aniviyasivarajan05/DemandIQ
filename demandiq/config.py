@@ -9,6 +9,8 @@ from dotenv import dotenv_values
 from demandiq.errors import ConfigurationError
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+# Keeps every recent lag shorter than the one-year lag.
+MAX_HORIZON = 329
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 
@@ -19,6 +21,7 @@ class Settings:
     dataset: str
     dataset_path: Path
     m5_stores: tuple[str, ...]
+    forecast_horizon: int
 
     @property
     def m5_dir(self) -> Path:
@@ -33,6 +36,10 @@ class Settings:
     @property
     def processed_dir(self) -> Path:
         return self.data_dir / "processed"
+
+    @property
+    def features_dir(self) -> Path:
+        return self.data_dir / "features"
 
     def create_directories(self) -> None:
         try:
@@ -62,10 +69,17 @@ def load_settings(env_file: Path = PROJECT_ROOT / ".env") -> Settings:
     m5_stores = tuple(dict.fromkeys(store.strip() for store in stores if store.strip()))
     if not m5_stores:
         raise ConfigurationError("DEMANDIQ_M5_STORES must list at least one store, such as CA_1")
+    horizon = (values.get("DEMANDIQ_FORECAST_HORIZON") or "28").strip()
+    if not horizon.isdecimal() or not 1 <= int(horizon) <= MAX_HORIZON:
+        raise ConfigurationError(
+            f"DEMANDIQ_FORECAST_HORIZON must be a whole number of days from 1 to {MAX_HORIZON}; "
+            f"got {horizon!r}"
+        )
     return Settings(
         data_dir=data_dir.resolve(),
         log_level=log_level,
         dataset=dataset,
         dataset_path=dataset_path.resolve(),
         m5_stores=m5_stores,
+        forecast_horizon=int(horizon),
     )

@@ -2,8 +2,9 @@
 
 DemandIQ is a Python application for retail demand forecasting and inventory optimization.
 
-The project is in active development. Data validation and M5 ingestion are available now;
-forecasting and inventory features are on the [roadmap](#roadmap).
+The project is in active development. Data validation, M5 ingestion, exploratory analysis
+and feature engineering are available now; forecasting models and inventory
+features are on the [roadmap](#roadmap).
 
 ## Features
 
@@ -16,6 +17,10 @@ forecasting and inventory features are on the [roadmap](#roadmap).
   days, then reconciles the saved file against the raw data.
 - **Validation:** checks for missing columns and values, invalid types and dates, negative
   values, duplicates and conflicting rows, with affected row numbers in each message.
+- **Exploratory analysis:** summary tables and an HTML report of charts covering demand
+  distribution, trend, seasonality, products, events, SNAP days and prices.
+- **Leakage-safe features:** sales lags and rolling statistics that respect the forecast
+  horizon, plus calendar, event, SNAP and price features.
 - **Transparent preprocessing:** optional cleaning that reports every changed cell and
   dropped row with counts. Conflicting rows raise an error instead of being guessed at.
 - **Data quality reports:** JSON for automation and plain text for review.
@@ -34,11 +39,13 @@ source file -> dataset adapter -> validation -> typed sales data
 | `demandiq/config.py` | Settings and their validation |
 | `demandiq/ingestion/` | Dataset adapters, preprocessing and the M5 pipeline |
 | `demandiq/validation/` | Common sales format, checks and quality reports |
+| `demandiq/analytics/` | Exploratory tables, summary and charts |
+| `demandiq/features/` | Feature engineering |
+| `demandiq/storage.py` | Reading and safely replacing pipeline files |
 | `demandiq/__main__.py` | Command line interface |
 | `tests/` | Automated tests and small sample files |
 
-The `features`, `forecasting`, `evaluation`, `inventory`, `analytics`, `api` and
-`dashboard` packages define the intended structure and contain no functionality yet.
+The `forecasting`, `evaluation`, `inventory`, `api` and `dashboard` packages define the intended structure and contain no functionality yet.
 
 ## Setup
 
@@ -63,6 +70,7 @@ To change settings, copy `.env.example` to `.env` and edit it:
 | `DEMANDIQ_DATASET` | `csv` | Dataset adapter for quality reports: `csv` or `m5` |
 | `DEMANDIQ_DATASET_PATH` | `raw/<dataset>` in the data directory | Dataset file or directory |
 | `DEMANDIQ_M5_STORES` | `CA_1` | M5 stores to process, separated by commas |
+| `DEMANDIQ_FORECAST_HORIZON` | `28` | Days ahead to forecast, from 1 to 329 |
 
 ## Usage
 
@@ -112,6 +120,43 @@ names and types, `snap` and `is_listed`.
 - Row, product and unit counts, the date range, duplicates and prices are recalculated from the
   raw files and compared with the saved file. On any mismatch the command fails and the previous
   output is kept.
+
+### Exploratory analysis
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq explore
+```
+
+For each converted store, this writes `summary.md`, `report.html` (interactive charts, viewable
+offline) and one CSV file per table to `data/reports/m5_<store>/`. Rows before a product went on
+sale are excluded. The results describe associations, not causes.
+
+### Feature engineering
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq build-features
+```
+
+Features are saved to `data/features/m5_<store>.parquet`, with one row per product on sale and
+date. `units_sold` is the target. With the default 28-day horizon the features are:
+
+| Group | Features |
+| --- | --- |
+| Product | `category`, `department` |
+| Sales lags | `sales_lag_28`, `_35`, `_42`, `_56`, `_364` |
+| Rolling sales, 7, 28 and 56 days | `sales_mean_*`, `sales_std_*`, `sales_zero_share_*` |
+| Calendar | `day_of_week` (Monday is 0), `is_weekend`, `day_of_month`, `week_of_year`, `month`, `year` |
+| Events | `event_name_1`, `event_type_1`, `event_name_2`, `event_type_2`, `is_event`, `snap` |
+| Price | `price`, `price_change_7`, `price_change_28`, `price_to_average` |
+
+- **No sales leakage:** sales features use only sales at least one horizon before the target
+  date. The four recent lags move with the horizon, in whole weeks.
+- **Known future inputs:** event, SNAP and price features describe the target date. They assume
+  the event calendar and prices for the forecast period are known when forecasting. If prices
+  are not planned that far ahead, accuracy measured with these features will be optimistic.
+- **Missing history:** lags and windows that reach before a product went on sale are left empty.
+- **Price features:** `price_change_*` compares the price with 7 or 28 days earlier.
+  `price_to_average` divides it by the product's average price up to that date.
 
 ### Input format
 

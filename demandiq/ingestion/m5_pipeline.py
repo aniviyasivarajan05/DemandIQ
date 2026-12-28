@@ -9,9 +9,10 @@ from pathlib import Path
 import pandas as pd
 
 from demandiq.config import Settings
-from demandiq.errors import DatasetError, ReconciliationError
+from demandiq.errors import ReconciliationError
 from demandiq.ingestion.base import csv_errors
 from demandiq.ingestion.m5 import CALENDAR_FILE, PRICES_FILE, SALES_FILE, M5Adapter
+from demandiq.storage import processed_path, replacing
 from demandiq.validation.report import QualityReport, Reconciliation
 from demandiq.validation.schema import KEY
 
@@ -23,10 +24,8 @@ def ingest_store(settings: Settings, store: str) -> tuple[Path, QualityReport]:
     """
     adapter = M5Adapter(settings.m5_dir, store)
     data = adapter.load()
-    output = settings.processed_dir / f"{adapter.name}.parquet"
-    partial = output.with_suffix(".partial")
-    try:
-        output.parent.mkdir(parents=True, exist_ok=True)
+    output = processed_path(settings, adapter.name)
+    with replacing(output) as partial:
         data.frame.to_parquet(partial, index=False, compression="zstd")
         results = reconcile(raw_totals(settings.m5_dir, store), output_totals(partial))
         report = replace(data.report, reconciliation=results)
@@ -40,11 +39,6 @@ def ingest_store(settings: Settings, store: str) -> tuple[Path, QualityReport]:
                 f"Store {store} does not match the raw M5 files; {output} was not updated:\n"
                 f"{details}"
             )
-        partial.replace(output)
-    except OSError as exc:
-        raise DatasetError(f"Cannot write {output}: {exc}") from exc
-    finally:
-        partial.unlink(missing_ok=True)
     return output, report
 
 

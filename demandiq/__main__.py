@@ -3,6 +3,8 @@
 python -m demandiq                 check the configuration and prepare directories
 python -m demandiq quality [PATH]  report on the configured dataset, or on PATH
 python -m demandiq ingest-m5       convert the configured M5 stores to Parquet
+python -m demandiq explore         summarize the converted stores in tables and charts
+python -m demandiq build-features  create forecasting features for the converted stores
 """
 
 import argparse
@@ -13,8 +15,10 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from demandiq import __version__
+from demandiq.analytics.report import explore_store
 from demandiq.config import Settings, load_settings
 from demandiq.errors import DemandIQError
+from demandiq.features.pipeline import build_store_features
 from demandiq.ingestion.m5_pipeline import ingest_store
 from demandiq.ingestion.registry import get_adapters
 from demandiq.logging_config import configure_logging
@@ -29,6 +33,8 @@ def main(argv: Sequence[str] = ()) -> int:
     quality = commands.add_parser("quality", help="write a data quality report")
     quality.add_argument("path", nargs="?", type=Path, help="default: the configured dataset")
     commands.add_parser("ingest-m5", help="convert the configured M5 stores to Parquet")
+    commands.add_parser("explore", help="summarize the converted stores in tables and charts")
+    commands.add_parser("build-features", help="create features for the converted stores")
     args = parser.parse_args(argv)
 
     configure_logging()
@@ -39,6 +45,10 @@ def main(argv: Sequence[str] = ()) -> int:
             return report_quality(settings, args.path)
         if args.command == "ingest-m5":
             return ingest_m5(settings)
+        if args.command == "explore":
+            return explore(settings)
+        if args.command == "build-features":
+            return build_features(settings)
         settings.create_directories()
     except DemandIQError as exc:
         logger.error("%s", exc)
@@ -68,6 +78,26 @@ def ingest_m5(settings: Settings) -> int:
         logger.info(
             "Saved %s (%.1f MB) in %.1f seconds",
             output, output.stat().st_size / 1e6, time.perf_counter() - started,
+        )
+    return 0
+
+
+def explore(settings: Settings) -> int:
+    for store in settings.m5_stores:
+        started = time.perf_counter()
+        directory, summary = explore_store(settings, store)
+        print(summary)
+        logger.info("Saved %s in %.1f seconds", directory, time.perf_counter() - started)
+    return 0
+
+
+def build_features(settings: Settings) -> int:
+    for store in settings.m5_stores:
+        started = time.perf_counter()
+        output, rows, columns = build_store_features(settings, store)
+        logger.info(
+            "Saved %s (%d rows, %d features, %.1f MB) in %.1f seconds",
+            output, rows, columns, output.stat().st_size / 1e6, time.perf_counter() - started,
         )
     return 0
 
