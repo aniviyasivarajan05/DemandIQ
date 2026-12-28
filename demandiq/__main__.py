@@ -11,6 +11,7 @@ python -m demandiq backtest        compare all models over several past periods
 python -m demandiq backtest-weekly add LightGBM with one model per forecast week to the backtest
 python -m demandiq forecast-quantiles evaluate prediction intervals of the default model
 python -m demandiq backtest-lstm   add a small neural network to the backtest
+python -m demandiq evaluate-holdout evaluate the frozen models once on the reserved test period
 """
 
 import argparse
@@ -54,6 +55,8 @@ def main(argv: Sequence[str] = ()) -> int:
     commands.add_parser(
         "forecast-quantiles", help="evaluate prediction intervals of the default model")
     commands.add_parser("backtest-lstm", help="add a small neural network to the backtest")
+    commands.add_parser(
+        "evaluate-holdout", help="evaluate the frozen models once on the reserved test period")
     args = parser.parse_args(argv)
 
     configure_logging()
@@ -83,6 +86,10 @@ def main(argv: Sequence[str] = ()) -> int:
             from demandiq.evaluation.lstm_backtest import backtest_lstm
 
             return backtest(settings, backtest_lstm)
+        if args.command == "evaluate-holdout":
+            from demandiq.evaluation.holdout import evaluate_holdout
+
+            return backtest(settings, evaluate_holdout)
         settings.create_directories()
     except DemandIQError as exc:
         logger.error("%s", exc)

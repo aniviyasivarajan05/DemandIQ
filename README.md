@@ -33,6 +33,7 @@ prediction intervals are available now; inventory features are on the [roadmap](
   backtest windows.
 - **Prediction intervals:** quantiles of daily sales and of total demand over 7, 14 and 28 days,
   built from past forecast errors and checked for coverage in time order.
+- **Final evaluation:** frozen models and intervals scored once on a reserved test period.
 - **Transparent preprocessing:** optional cleaning that reports every changed cell and
   dropped row with counts. Conflicting rows raise an error instead of being guessed at.
 - **Data quality reports:** JSON for automation and plain text for review.
@@ -345,7 +346,8 @@ This choice departs from the backtest's recommendation rule, which was set befor
 known. The rule selects `moving_average_28`: its RMSSE is 0.96% above the blend's, just inside the
 1% limit within which the faster model is preferred. The blend was chosen after seeing the results,
 because it is lower on both RMSSE and revenue RMSSE and a run of a few minutes is acceptable. The
-RMSSE gain is small and has not been confirmed on the final test period.
+RMSSE gain is small. On the [final test period](#final-evaluation) the blend was again better than the
+moving average, but weekly LightGBM and the LSTM were slightly better than the blend.
 
 Prediction intervals are built for the default model. The backtest commands always compare all
 models and do not use these settings, and no command uses the fallback yet.
@@ -394,7 +396,8 @@ three of these four windows, while its RMSE is 0.7% higher and it takes almost t
 In the Christmas window the blend is better. A difference of 0.002 in RMSSE is no larger than the
 changes between training epochs. The backtest's fixed rule also selects `blend_50_50` here.
 
-The LSTM was trained with one random seed, so the variation between seeds is not known. It cannot be
+Repeated runs give identical forecasts on the same computer, but not if a tool limits the number of
+threads. The LSTM was trained with one random seed, so the variation between seeds is not known. It cannot be
 selected as the default model, and prediction intervals do not cover it.
 
 ### Prediction intervals
@@ -470,6 +473,67 @@ Coverage is close to target on average but some under-coverage remains:
 
 The evaluation covers four windows in four months. The errors of the first window include the
 Christmas closure.
+
+### Final evaluation
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq evaluate-holdout
+```
+
+The last 28 days of the data, 2016-04-25 to 2016-05-22, were not used for any earlier result. This
+command trains the models once more on sales up to 2016-04-24, with the settings saved by the
+backtests, and forecasts that period. It needs the results of `backtest-lstm` and
+`forecast-quantiles`, and takes about five minutes for one store. Results are saved to
+`data/backtests/m5_<store>/holdout/`.
+
+Test sales are removed from the data before any model sees it and are used only for scoring. All
+settings are written to `frozen.json` before training. A later run reuses the saved forecasts and is
+refused if settings, data, model code or library versions have changed, so the period cannot be used
+to compare variants. The evaluation was run once, and nothing was changed afterwards.
+
+Results for store CA_1, 3,049 products, with the backtest mean without the tuning window in
+brackets:
+
+| Model | RMSSE | Revenue RMSSE | WAPE | MAE | RMSE | Bias, units a day | Bias |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `lstm` | 0.743 (0.679) | 0.793 (0.807) | 71.9% (75.7%) | 1.129 (1.064) | 2.194 (2.189) | -0.060 | -3.8% |
+| `lightgbm_weekly` | 0.750 (0.687) | 0.793 (0.801) | 72.7% (75.8%) | 1.141 (1.066) | 2.212 (2.131) | -0.070 | -4.4% |
+| `blend_50_50` (default) | 0.751 (0.681) | 0.802 (0.809) | 73.0% (75.8%) | 1.146 (1.064) | 2.243 (2.173) | -0.070 | -4.5% |
+| `moving_average_28` | 0.764 (0.687) | 0.832 (0.844) | 74.8% (77.5%) | 1.174 (1.087) | 2.347 (2.326) | -0.071 | -4.5% |
+| `seasonal_naive` | 0.982 (0.903) | 1.048 (1.096) | 86.8% (91.6%) | 1.363 (1.286) | 2.738 (2.809) | -0.087 | -5.6% |
+
+- **The default model is not the best here.** It beats the moving average on every accuracy metric
+  (RMSSE by 1.8%, revenue RMSSE by 3.6%), but the LSTM and weekly LightGBM beat it on every one. The LSTM's
+  RMSSE is 1.1% lower. The default was fixed before this evaluation and stays the same; changing it
+  should rest on new data, not on this period.
+- **RMSSE is about 10% higher than in the backtest, for every model**, and above all five backtest
+  windows. RMSSE counts every product equally, and about two thirds of the increase comes from
+  products with sales on at most a quarter of the previous 56 days. Many of them began to sell again:
+  of 185 products without a sale in the 28 days before the period, 157 sold during it (85%, against
+  28% to 50% in the backtest). For products that sold on more than half of the days, the blend's
+  RMSSE is the same as in the backtest. The data does not show why the products returned.
+- **WAPE and revenue RMSSE are slightly better than in the backtest**, because they give little
+  weight to those products. MAE is higher because more units were sold per day.
+- **All models forecast too little.** Units sold rose by 4.7% from the previous 28 days.
+
+Intervals of the default model, built from the errors of the five backtest windows, with the coverage
+in the backtest in brackets:
+
+| Forecast | 50% interval covers | 80% covers | 90% covers | At or below 0.95 | At or below 0.99 | Pinball loss |
+| --- | --- | --- | --- | --- | --- | --- |
+| Daily | 46.3% (50.4%) | 77.2% (79.2%) | 88.6% (89.7%) | 94.1% (95.0%) | 98.8% (99.0%) | 0.300 (0.279) |
+| Total, 7 days | 48.9% (48.7%) | 78.4% (79.9%) | 88.5% (90.0%) | 93.7% (94.9%) | 98.0% (98.8%) | 1.028 (1.000) |
+| Total, 14 days | 47.9% (50.1%) | 78.7% (80.7%) | 88.5% (90.3%) | 92.9% (95.2%) | 98.3% (98.9%) | 1.853 (1.735) |
+| Total, 28 days | 48.7% (50.5%) | 78.2% (80.8%) | 89.4% (90.3%) | 93.1% (95.2%) | 98.2% (99.0%) | 3.557 (3.151) |
+
+Intervals are slightly too narrow: the 90% interval misses its target by 0.6 to 1.5 percentage points.
+FOODS is close to target (89% daily, 90% to 91% for totals), while the 90% interval covers only 86% to
+88% of HOUSEHOLD totals.
+The weakest group is again products with 75% or more zero days: the 90% interval covers 83% of
+their totals, and 86% are at or below the 0.95 quantile. Safety stock based on these quantiles would
+be too low for products that rarely sell.
+
+This is one store and one 28-day period, so small differences between models are not conclusive.
 
 ### Input format
 
