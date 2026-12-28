@@ -25,6 +25,8 @@ def test_defaults(tmp_path):
     assert settings.data_dir == PROJECT_ROOT / "data"
     assert settings.m5_dir == PROJECT_ROOT / "data" / "raw" / "m5"
     assert settings.log_level == "INFO"
+    assert settings.default_model == "blend_50_50"
+    assert settings.fallback_model == "moving_average_28"
 
 
 def test_environment_overrides_env_file(tmp_path, monkeypatch):
@@ -57,6 +59,16 @@ def test_invalid_log_level_gives_useful_error(tmp_path, monkeypatch):
     assert isinstance(error.value, DemandIQError)
 
 
+@pytest.mark.parametrize("name", ["DEMANDIQ_DEFAULT_MODEL", "DEMANDIQ_FALLBACK_MODEL"])
+def test_model_settings_are_checked(tmp_path, monkeypatch, name):
+    monkeypatch.setenv(name, " Naive ")
+    settings = load_settings(tmp_path / "missing.env")
+    assert "naive" in (settings.default_model, settings.fallback_model)
+    monkeypatch.setenv(name, "arima")  # Runs only on a product sample.
+    with pytest.raises(ConfigurationError, match=f"{name}.*arima"):
+        load_settings(tmp_path / "missing.env")
+
+
 def test_logging_filters_by_level_and_does_not_duplicate(capsys):
     configure_logging("INFO")
     configure_logging("WARNING")
@@ -73,7 +85,9 @@ def test_main_creates_dataset_directory(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("DEMANDIQ_LOG_LEVEL", "INFO")
     assert main() == 0
     assert (tmp_path / "data" / "raw" / "m5").is_dir()
-    assert "is ready" in capsys.readouterr().err
+    output = capsys.readouterr().err
+    assert "is ready" in output
+    assert "Default forecast model: blend_50_50 (fallback: moving_average_28)" in output
 
 
 def test_main_reports_bad_config(monkeypatch, capsys):

@@ -8,6 +8,7 @@ python -m demandiq build-features  create forecasting features for the converted
 python -m demandiq forecast        run and compare the statistical forecasting models
 python -m demandiq train-models    train the machine learning models and compare all models
 python -m demandiq backtest        compare all models over several past periods
+python -m demandiq backtest-weekly add LightGBM with one model per forecast week to the backtest
 """
 
 import argparse
@@ -22,6 +23,7 @@ from demandiq.analytics.report import explore_store
 from demandiq.config import Settings, load_settings
 from demandiq.errors import DemandIQError
 from demandiq.evaluation.backtest import backtest_store
+from demandiq.evaluation.weekly_backtest import backtest_weekly
 from demandiq.features.pipeline import build_store_features
 from demandiq.forecasting.ml_pipeline import train_store
 from demandiq.forecasting.pipeline import forecast_store
@@ -44,6 +46,8 @@ def main(argv: Sequence[str] = ()) -> int:
     commands.add_parser("forecast", help="run and compare the statistical models")
     commands.add_parser("train-models", help="train and compare the machine learning models")
     commands.add_parser("backtest", help="compare all models over several past periods")
+    commands.add_parser(
+        "backtest-weekly", help="add LightGBM with one model per forecast week to the backtest")
     args = parser.parse_args(argv)
 
     configure_logging()
@@ -63,13 +67,17 @@ def main(argv: Sequence[str] = ()) -> int:
         if args.command == "train-models":
             return train_models(settings)
         if args.command == "backtest":
-            return backtest(settings)
+            return backtest(settings, backtest_store)
+        if args.command == "backtest-weekly":
+            return backtest(settings, backtest_weekly)
         settings.create_directories()
     except DemandIQError as exc:
         logger.error("%s", exc)
         return 1
     logger.info("DemandIQ %s is ready", __version__)
     logger.info("M5 dataset directory: %s", settings.m5_dir)
+    logger.info("Default forecast model: %s (fallback: %s)",
+                settings.default_model, settings.fallback_model)
     return 0
 
 
@@ -135,10 +143,10 @@ def train_models(settings: Settings) -> int:
     return 0
 
 
-def backtest(settings: Settings) -> int:
+def backtest(settings: Settings, run) -> int:
     for store in settings.m5_stores:
         started = time.perf_counter()
-        directory, summary = backtest_store(settings, store)
+        directory, summary = run(settings, store)
         print(summary)
         logger.info("Saved %s in %.1f seconds", directory, time.perf_counter() - started)
     return 0

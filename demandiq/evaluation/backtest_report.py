@@ -8,19 +8,22 @@ from demandiq.charts import bar_chart, multi_line_chart, render_page
 from demandiq.errors import DatasetError
 from demandiq.evaluation.metrics import score
 
-METRICS = ["mae", "rmse", "wape", "mase", "rmsse", "bias", "bias_share"]
+# Weighted RMSSE is reported only where revenue is known.
+METRICS = ["mae", "rmse", "wape", "mase", "rmsse", "weighted_rmsse", "bias", "bias_share"]
 SCOPES = {"all_products": "All products", "sample": "Product sample"}
 BASELINE = "moving_average_28"
+LABELS = {"weighted_rmsse": "REVENUE RMSSE", "bias_share": "BIAS %"}
 ALL_WINDOWS, UNTUNED = "all windows", "without tuning window"
 
 # The recommendation rule, fixed before the results were known.
 CLOSE = 0.01  # Models within 1% of the lowest mean RMSSE count as equally accurate.
 MAX_BIAS = 0.05  # Average over- or under-forecast allowed, as a share of units sold.
 
+# Models drawn as lines. The naive models are left out because they are far worse.
 COLORS = {
     "moving_average_28": "#257de0", "lightgbm": "#f47230", "xgboost": "#00b894",
     "random_forest": "#f2a600", "arima": "#ee7fac", "ets": "#008a17",
-    "naive": "#6a4ce2", "seasonal_naive": "#ec4647",
+    "lightgbm_weekly": "#6a4ce2", "blend_50_50": "#ec4647",
 }
 
 
@@ -66,8 +69,12 @@ def summarize_backtest(
             average(windows[windows["window"] != tuning_start]).assign(windows=UNTUNED),
         ], ignore_index=True),
         "metrics_by_group": grouped.groupby(
-            ["scope", "grouping", "group", "model"], sort=False)[METRICS].mean().reset_index(),
+            ["scope", "grouping", "group", "model"], sort=False)[known_metrics(grouped)].mean().reset_index(),
     }
+
+
+def known_metrics(table: pd.DataFrame) -> list[str]:
+    return [metric for metric in METRICS if metric in table]
 
 
 def average(windows: pd.DataFrame) -> pd.DataFrame:
@@ -75,7 +82,7 @@ def average(windows: pd.DataFrame) -> pd.DataFrame:
     best = windows.groupby(["scope", "window"])["rmsse"].transform("min")
     windows = windows.assign(win=windows["rmsse"] == best)
     grouped = windows.groupby(["scope", "model"], sort=False)
-    table = grouped[METRICS].agg(["mean", "std"])
+    table = grouped[known_metrics(windows)].agg(["mean", "std"])
     table.columns = [f"{metric}_{statistic}" for metric, statistic in table.columns]
     table["wins"] = grouped["win"].sum()
     table["window_count"] = grouped.size()
@@ -120,7 +127,8 @@ def recommend(summary: pd.DataFrame, windows: pd.DataFrame, scope: str) -> tuple
 
 
 def write_report(directory: Path, store: str, tables: dict[str, pd.DataFrame],
-                 results: list[dict], tuning_start: str) -> str:
+                 results: list[dict], tuning_start: str, note: str = "") -> str:
+    """Save the tables, text summary and charts. `note` is added to the limitations."""
     summary, windows = tables["summary"], tables["metrics_by_window"]
     advice = {scope: recommend(summary, windows, scope)[1] for scope in SCOPES}
     limits = (
@@ -128,6 +136,7 @@ def write_report(directory: Path, store: str, tables: dict[str, pd.DataFrame],
         "favor the machine learning models. Other windows used the same settings without tuning. "
         "The windows before it are also earlier than the data used for that choice."
     )
+    limits = f"{limits} {note}".strip()
     text = describe(store, tables, results, advice, limits)
     charts = make_charts(tables)
     points = [f"{SCOPES[scope]}: {advice[scope]}" for scope in SCOPES]
@@ -157,26 +166,34 @@ def describe(store, tables, results, advice, limits) -> str:
         for part in (ALL_WINDOWS, UNTUNED):
             table = summary[(summary["scope"] == scope) & (summary["windows"] == part)]
             shown = pd.DataFrame({"model": table["model"]})
-            for metric, form in (("rmsse", "{:.3f}"), ("mase", "{:.3f}"), ("wape", "{:.1%}"),
-                                 ("mae", "{:.3f}"), ("rmse", "{:.3f}"), ("bias_share", "{:+.1%}")):
+            for metric, form in (("rmsse", "{:.3f}"), ("weighted_rmsse", "{:.3f}"),
+                                 ("mase", "{:.3f}"), ("wape", "{:.1%}"), ("mae", "{:.3f}"),
+                                 ("rmse", "{:.3f}"), ("bias_share", "{:+.1%}")):
+                if f"{metric}_mean" not in table:
+                    continue
                 spread = form.replace("+", "")
-                shown[metric.replace("bias_share", "bias %").replace("e_", "").upper()] = [
+                shown[LABELS.get(metric, metric.upper())] = [
                     f"{form.format(mean)} +/- {spread.format(std)}"
                     for mean, std in zip(table[f"{metric}_mean"], table[f"{metric}_std"])]
             shown["wins"] = table["wins"].astype(int)
             shown["seconds"] = table["seconds_mean"].map("{:.1f}".format)
             lines += ["", f"{title}, {part} ({int(table['window_count'].iloc[0])}): "
                           "mean +/- standard deviation", shown.to_string(index=False)]
-        for metric, form in (("rmsse", "{:.3f}"), ("wape", "{:.1%}"), ("bias_share", "{:+.1%}")):
+        for metric, form in (("rmsse", "{:.3f}"), ("weighted_rmsse", "{:.3f}"), ("wape", "{:.1%}"),
+                             ("bias_share", "{:+.1%}")):
+            if metric not in windows:
+                continue
             pivot = windows[windows["scope"] == scope].pivot(
                 index="model", columns="window", values=metric)
-            lines += ["", f"{title}, {metric.upper()} by window",
+            lines += ["", f"{title}, {LABELS.get(metric, metric.upper())} by window",
                       pivot.map(form.format).rename_axis(None).rename_axis(None, axis=1).to_string()]
         groups = tables["metrics_by_group"]
-        for metric, form in (("rmsse", "{:.3f}"), ("wape", "{:.1%}")):
+        for metric, form in (("rmsse", "{:.3f}"), ("weighted_rmsse", "{:.3f}"), ("wape", "{:.1%}")):
+            if metric not in groups:
+                continue
             pivot = groups[groups["scope"] == scope].pivot(
                 index="model", columns="group", values=metric)
-            lines += ["", f"{title}, {metric.upper()} by group, mean of all windows",
+            lines += ["", f"{title}, {LABELS.get(metric, metric.upper())} by group, mean of all windows",
                       pivot.map(form.format).rename_axis(None).rename_axis(None, axis=1).to_string()]
         lines += ["", f"{title}, recommendation: {advice[scope]}"]
 
@@ -208,15 +225,14 @@ def make_charts(tables: dict[str, pd.DataFrame]) -> list[tuple]:
         rows = windows[windows["scope"] == scope]
         baseline = rows[rows["model"] == BASELINE].set_index("window")["rmsse"]
         relative = rows.assign(difference=rows["rmsse"] / rows["window"].map(baseline) - 1)
-        # The naive models are far worse and would flatten the other lines.
-        relative = relative[~relative["model"].isin(["naive", "seasonal_naive"])]
+        relative = relative[relative["model"].isin(COLORS)]
         charts.append((
             f"{title}: RMSSE against the 28-day average", "Difference by window start. Below zero is "
             "better. The naive models are left out",
             multi_line_chart(relative, "window", "difference", "model", COLORS, "+.1%"),
             relative[["window", "model", "rmsse", "difference"]]))
         weeks = groups[(groups["scope"] == scope) & (groups["grouping"] == "week")]
-        weeks = weeks[~weeks["model"].isin(["naive", "seasonal_naive"])]
+        weeks = weeks[weeks["model"].isin(COLORS)]
         charts.append((
             f"{title}: RMSSE by forecast week", "Mean of all windows. The naive models are left out",
             multi_line_chart(weeks, "group", "rmsse", "model", COLORS, ".3f"),

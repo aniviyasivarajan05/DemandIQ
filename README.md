@@ -27,6 +27,8 @@ available now; inventory features are on the [roadmap](#roadmap).
   products, tuned before the validation period and compared with the statistical models.
 - **Rolling backtests:** every model refitted before each of five past periods, with a report on
   accuracy, stability, bias and run time. Interrupted runs resume safely.
+- **Weekly LightGBM models:** one model per forecast week, each using the newest sales it safely
+  can, and a 50/50 average with the 28-day moving average.
 - **Transparent preprocessing:** optional cleaning that reports every changed cell and
   dropped row with counts. Conflicting rows raise an error instead of being guessed at.
 - **Data quality reports:** JSON for automation and plain text for review.
@@ -81,6 +83,8 @@ To change settings, copy `.env.example` to `.env` and edit it:
 | `DEMANDIQ_M5_STORES` | `CA_1` | M5 stores to process, separated by commas |
 | `DEMANDIQ_FORECAST_HORIZON` | `28` | Days ahead to forecast, from 1 to 329 |
 | `DEMANDIQ_TRAINING_DAYS` | all history | Days of history used to train machine learning models |
+| `DEMANDIQ_DEFAULT_MODEL` | `blend_50_50` | Preferred forecast model |
+| `DEMANDIQ_FALLBACK_MODEL` | `moving_average_28` | Model to use where the preferred one is not available |
 
 ## Usage
 
@@ -283,7 +287,7 @@ windows that were not used for tuning:
 | `ets` | not run | not run | not run | 0.710 (0.027) | 4, sample only |
 | `arima` | not run | not run | not run | 0.710 (0.026) | 38, sample only |
 
-The recommended model is `moving_average_28`. The rule, set before the results were known, takes the
+Among these models the recommendation is `moving_average_28`. The rule, set before the results were known, takes the
 fastest model within 1% of the lowest mean RMSSE, if its average bias is at most 5%. The leading
 models are very close. LightGBM has the lowest WAPE and a 7% lower RMSE than the moving average, so
 it is the better choice where large errors on high-volume products matter most.
@@ -292,6 +296,58 @@ The machine learning settings were chosen on the window starting 2016-02-29, whi
 out of these averages. That window is also later than three of the others, so the settings were not
 chosen using only data available at those times. Five windows covering five months do not
 represent a whole year.
+
+### LightGBM with one model per forecast week
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq backtest-weekly
+```
+
+The LightGBM model above serves all 28 days, so it can only use sales that are at least 28 days old.
+This command trains one model for each forecast week instead. Weeks 1, 2, 3 and 4 use sales from at
+least 7, 14, 21 and 28 days before the target date, so no model sees a sale after the forecast
+origin. The LightGBM settings stay the same. Only the number of boosting rounds is chosen again, for
+each week on its own seven days of the tuning window. `blend_50_50` is the plain average of
+`lightgbm_weekly` and `moving_average_28`, with fixed weights.
+
+The command uses the same five windows and reuses the saved results of the existing models, running
+`backtest` first if they are missing or out of date. It resumes in the same way. Results are saved
+to `data/backtests/m5_<store>/weekly/`. One store takes about 7 minutes.
+
+Revenue RMSSE weights each product by its revenue in the 28 days before the forecast. It is not the
+official M5 competition score. Results for store CA_1, all products, as means over the four windows
+not used for tuning, with the standard deviation of RMSSE:
+
+| Model | RMSSE | Revenue RMSSE | MASE | WAPE | RMSE | Bias | Seconds per window |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `blend_50_50` | 0.681 (0.019) | 0.809 | 0.924 | 75.8% | 2.173 | -2.1% | 50 |
+| `moving_average_28` | 0.687 (0.018) | 0.844 | 0.904 | 77.5% | 2.326 | -2.4% | 0.1 |
+| `lightgbm_weekly` | 0.687 (0.019) | 0.801 | 0.954 | 75.8% | 2.131 | -1.8% | 50 |
+| `lightgbm` | 0.692 (0.020) | 0.808 | 0.947 | 76.9% | 2.162 | -2.3% | 16 |
+
+Seconds cover training and forecasting. Building the features is not included.
+
+#### Default model
+
+The default model is `blend_50_50`, with `moving_average_28` as the fallback. Compared with the
+moving average, over the four windows not used for tuning, the blend has:
+
+- RMSSE 0.95% lower (0.681 against 0.687), and lower in all five windows by 0.4% to 1.2%
+- revenue RMSSE 4.2% lower (0.809 against 0.844), and lower in all five windows by 2.9% to 4.9%
+- RMSE 6.6% lower and WAPE 1.7 percentage points lower
+- MASE 2.2% higher, which is worse. It is also less accurate for products with low sales.
+
+This choice departs from the backtest's recommendation rule, which was set before any results were
+known. The rule selects `moving_average_28`: its RMSSE is 0.96% above the blend's, just inside the
+1% limit within which the faster model is preferred. The blend was chosen after seeing the results,
+because it is lower on both RMSSE and revenue RMSSE and a run of a few minutes is acceptable. The
+RMSSE gain is small and has not been confirmed on the final test period.
+
+The two settings record this choice. The backtest commands always compare all models and do not
+use them.
+
+Rounds were chosen on seven days per week, which is little data, and the limitations of the backtest
+above apply here too.
 
 ### Input format
 

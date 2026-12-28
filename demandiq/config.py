@@ -12,6 +12,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 # Keeps every recent lag shorter than the one-year lag.
 MAX_HORIZON = 329
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+# Models that can forecast every product. ETS and ARIMA run only on a product sample.
+FORECAST_MODELS = (
+    "blend_50_50", "lightgbm_weekly", "lightgbm", "xgboost", "random_forest",
+    "moving_average_28", "seasonal_naive", "naive",
+)
 
 
 @dataclass(frozen=True)
@@ -23,6 +28,8 @@ class Settings:
     m5_stores: tuple[str, ...]
     forecast_horizon: int
     training_days: int | None
+    default_model: str
+    fallback_model: str
 
     @property
     def m5_dir(self) -> Path:
@@ -94,6 +101,8 @@ def load_settings(env_file: Path = PROJECT_ROOT / ".env") -> Settings:
             "DEMANDIQ_TRAINING_DAYS must be a whole number of days, or blank for all history; "
             f"got {training_days!r}"
         )
+    default_model = _model(values, "DEMANDIQ_DEFAULT_MODEL", "blend_50_50")
+    fallback_model = _model(values, "DEMANDIQ_FALLBACK_MODEL", "moving_average_28")
     return Settings(
         data_dir=data_dir.resolve(),
         log_level=log_level,
@@ -102,4 +111,14 @@ def load_settings(env_file: Path = PROJECT_ROOT / ".env") -> Settings:
         m5_stores=m5_stores,
         forecast_horizon=int(horizon),
         training_days=int(training_days) if training_days else None,
+        default_model=default_model,
+        fallback_model=fallback_model,
     )
+
+
+def _model(values: dict, name: str, default: str) -> str:
+    model = (values.get(name) or default).strip().lower()
+    if model not in FORECAST_MODELS:
+        raise ConfigurationError(
+            f"{name} must be one of {', '.join(FORECAST_MODELS)}; got {model!r}")
+    return model

@@ -41,7 +41,9 @@ def score(forecasts: pd.DataFrame, actuals: pd.DataFrame, scales: pd.DataFrame) 
     over products, leaving out those without a scale, which `rmsse_excluded` counts.
 
     `actuals` has the columns store_id, product_id, date and units_sold; `scales` has store_id,
-    product_id, scale (for RMSSE) and absolute_scale (for MASE).
+    product_id, scale (for RMSSE) and absolute_scale (for MASE). If it also has revenue, the result
+    includes `weighted_rmsse`: the average RMSSE weighted by revenue, over the same products as
+    RMSSE. It is missing if those products had no revenue.
     """
     _require_same_rows(forecasts)
     rows = forecasts.merge(actuals[[*ROW, "units_sold"]], on=ROW, how="left", validate="m:1")
@@ -59,14 +61,19 @@ def score(forecasts: pd.DataFrame, actuals: pd.DataFrame, scales: pd.DataFrame) 
         absolute = by_series["absolute_scale"]
         mase = by_series["mae"] / absolute.where(absolute > 0)
         rmsse = np.sqrt(by_series["mse"] / by_series["scale"].where(by_series["scale"] > 0))
-        results.append({
+        result = {
             "model": model, "series": len(by_series), "rows": len(group),
             "mae": error.abs().mean(), "rmse": np.sqrt((error**2).mean()),
             "wape": error.abs().sum() / sold if sold else np.nan,
             "mase": mase.mean(), "rmsse": rmsse.mean(), "bias": error.mean(),
             "bias_share": error.sum() / sold if sold else np.nan,
             "rmsse_excluded": int(rmsse.isna().sum()),
-        })
+        }
+        if "revenue" in by_series:
+            weights = by_series["revenue"].where(rmsse.notna())
+            total = weights.sum()
+            result["weighted_rmsse"] = (rmsse * weights).sum() / total if total > 0 else np.nan
+        results.append(result)
     return pd.DataFrame(results)
 
 
