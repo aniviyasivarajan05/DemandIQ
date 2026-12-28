@@ -29,6 +29,8 @@ prediction intervals are available now; inventory features are on the [roadmap](
   accuracy, stability, bias and run time. Interrupted runs resume safely.
 - **Weekly LightGBM models:** one model per forecast week, each using the newest sales it safely
   can, and a 50/50 average with the 28-day moving average.
+- **Neural network:** one small LSTM for all products, compared with the other models on the same
+  backtest windows.
 - **Prediction intervals:** quantiles of daily sales and of total demand over 7, 14 and 28 days,
   built from past forecast errors and checked for coverage in time order.
 - **Transparent preprocessing:** optional cleaning that reports every changed cell and
@@ -51,7 +53,7 @@ source file -> dataset adapter -> validation -> typed sales data
 | `demandiq/validation/` | Common sales format, checks and quality reports |
 | `demandiq/analytics/` | Exploratory tables, summary and charts |
 | `demandiq/features/` | Feature engineering |
-| `demandiq/forecasting/` | Statistical and machine learning models and their pipelines |
+| `demandiq/forecasting/` | Statistical, machine learning and LSTM models and their pipelines |
 | `demandiq/evaluation/` | Forecast accuracy metrics, rolling backtests and interval coverage |
 | `demandiq/charts.py` | Charts and the HTML page used by the reports |
 | `demandiq/storage.py` | Reading and safely replacing pipeline files |
@@ -345,11 +347,55 @@ known. The rule selects `moving_average_28`: its RMSSE is 0.96% above the blend'
 because it is lower on both RMSSE and revenue RMSSE and a run of a few minutes is acceptable. The
 RMSSE gain is small and has not been confirmed on the final test period.
 
-Prediction intervals are built for the default model. The two backtest commands always compare all
+Prediction intervals are built for the default model. The backtest commands always compare all
 models and do not use these settings, and no command uses the fallback yet.
 
 Rounds were chosen on seven days per week, which is little data, and the limitations of the backtest
 above apply here too.
+
+### Neural network
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq backtest-lstm
+```
+
+This adds one small LSTM (about 75,000 weights) for all products to the same five windows, reusing
+the saved results of the other models. It resumes after an interruption in the same way. Results,
+models and tuning trials are saved to `data/backtests/m5_<store>/lstm/`.
+
+- **Inputs:** the last 56 days of sales, price, calendar, events and SNAP, and embeddings for
+  product, department and category. All 28 days are forecast at once from the calendar, events,
+  SNAP and prices of the target dates, which are assumed to be known.
+- **Scaling:** each product's sales are divided by its typical day-to-day change in the training
+  data. Days before a product was on sale are excluded from scales and training targets, and are
+  masked in the input.
+- **Training:** a Tweedie loss, which suits sales that are often zero, on 100,000 random samples per
+  epoch from the last 730 possible forecast origins. The network starts from the recent sales level
+  and learns differences from it.
+- **Tuning:** three settings with up to 10 epochs each, scored on the window starting 2016-02-29 and
+  trained on earlier dates only. The three were almost equal (RMSSE 0.6881 to 0.6884). The model uses
+  a hidden size of 96 and 9 epochs, and is trained again before every window.
+- **Device:** a CUDA GPU if PyTorch finds one, otherwise the CPU. `requirements.txt` installs the CPU
+  version. One store takes about 20 minutes on an 8-core laptop CPU, of which tuning takes 7.
+
+Results for store CA_1, all products, as means over the four windows not used for tuning, with the
+standard deviation of RMSSE:
+
+| Model | RMSSE | Revenue RMSSE | MASE | WAPE | RMSE | Bias | Seconds per window |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `lstm` | 0.679 (0.017) | 0.807 | 0.897 | 75.7% | 2.189 | -2.3% | 136 |
+| `blend_50_50` | 0.681 (0.019) | 0.809 | 0.924 | 75.8% | 2.173 | -2.1% | 50 |
+| `moving_average_28` | 0.687 (0.018) | 0.844 | 0.904 | 77.5% | 2.326 | -2.4% | 0.1 |
+| `lightgbm_weekly` | 0.687 (0.019) | 0.801 | 0.954 | 75.8% | 2.131 | -1.8% | 50 |
+
+The LSTM is the most accurate single model on RMSSE and MASE, but it is not clearly better than the
+blend, so the default model stays the same. Its RMSSE is 0.3% lower than the blend's and better in
+three of these four windows, while its RMSE is 0.7% higher and it takes almost three times as long.
+In the Christmas window the blend is better. A difference of 0.002 in RMSSE is no larger than the
+changes between training epochs. The backtest's fixed rule also selects `blend_50_50` here.
+
+The LSTM was trained with one random seed, so the variation between seeds is not known. It cannot be
+selected as the default model, and prediction intervals do not cover it.
 
 ### Prediction intervals
 

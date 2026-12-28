@@ -24,6 +24,7 @@ COLORS = {
     "moving_average_28": "#257de0", "lightgbm": "#f47230", "xgboost": "#00b894",
     "random_forest": "#f2a600", "arima": "#ee7fac", "ets": "#008a17",
     "lightgbm_weekly": "#6a4ce2", "blend_50_50": "#ec4647",
+    "lstm": "#7a7a7a",
 }
 
 

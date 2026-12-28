@@ -7,3 +7,6 @@ statsmodels==0.15.0
 scikit-learn==1.10.0
 lightgbm==4.7.0
 xgboost==3.5.0
+# CPU builds of PyTorch, which are much smaller than the default ones on Linux.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.16.0

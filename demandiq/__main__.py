@@ -10,6 +10,7 @@ python -m demandiq train-models    train the machine learning models and compare
 python -m demandiq backtest        compare all models over several past periods
 python -m demandiq backtest-weekly add LightGBM with one model per forecast week to the backtest
 python -m demandiq forecast-quantiles evaluate prediction intervals of the default model
+python -m demandiq backtest-lstm   add a small neural network to the backtest
 """
 
 import argparse
@@ -52,6 +53,7 @@ def main(argv: Sequence[str] = ()) -> int:
         "backtest-weekly", help="add LightGBM with one model per forecast week to the backtest")
     commands.add_parser(
         "forecast-quantiles", help="evaluate prediction intervals of the default model")
+    commands.add_parser("backtest-lstm", help="add a small neural network to the backtest")
     args = parser.parse_args(argv)
 
     configure_logging()
@@ -76,6 +78,11 @@ def main(argv: Sequence[str] = ()) -> int:
             return backtest(settings, backtest_weekly)
         if args.command == "forecast-quantiles":
             return backtest(settings, backtest_quantiles)
+        if args.command == "backtest-lstm":
+            # Imported here because loading PyTorch takes seconds that no other command needs.
+            from demandiq.evaluation.lstm_backtest import backtest_lstm
+
+            return backtest(settings, backtest_lstm)
         settings.create_directories()
     except DemandIQError as exc:
         logger.error("%s", exc)
