@@ -1,0 +1,8 @@
+date,wm_yr_wk,weekday,wday,month,year,d,event_name_1,event_type_1,event_name_2,event_type_2,snap_CA,snap_TX,snap_WI
+2030-02-07,90101,Thursday,6,2,2030,d_1,,,,,1,0,0
+2030-02-08,90101,Friday,7,2,2030,d_2,,,,,0,1,0
+2030-02-09,90102,Saturday,1,2,2030,d_3,,,,,0,0,0
+2030-02-10,90102,Sunday,2,2,2030,d_4,EventOne,Sporting,EventTwo,Cultural,1,0,0
+2030-02-11,90103,Monday,3,2,2030,d_5,,,,,0,0,1
+2030-02-12,90103,Tuesday,4,2,2030,d_6,,,,,1,1,1
+2030-02-13,90103,Wednesday,5,2,2030,d_7,,,,,1,1,1

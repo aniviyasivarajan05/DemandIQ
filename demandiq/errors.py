@@ -15,3 +15,7 @@ class DatasetError(DemandIQError):
 
 class DataValidationError(DatasetError):
     """A dataset was read but its contents break the common sales format."""
+
+
+class ReconciliationError(DatasetError):
+    """Processed data does not match the raw files it came from."""

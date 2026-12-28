@@ -2,18 +2,21 @@
 
 python -m demandiq                 check the configuration and prepare directories
 python -m demandiq quality [PATH]  report on the configured dataset, or on PATH
+python -m demandiq ingest-m5       convert the configured M5 stores to Parquet
 """
 
 import argparse
 import logging
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
 from demandiq import __version__
 from demandiq.config import Settings, load_settings
 from demandiq.errors import DemandIQError
-from demandiq.ingestion.registry import get_adapter
+from demandiq.ingestion.m5_pipeline import ingest_store
+from demandiq.ingestion.registry import get_adapters
 from demandiq.logging_config import configure_logging
 
 logger = logging.getLogger("demandiq")
@@ -25,6 +28,7 @@ def main(argv: Sequence[str] = ()) -> int:
     commands = parser.add_subparsers(dest="command")
     quality = commands.add_parser("quality", help="write a data quality report")
     quality.add_argument("path", nargs="?", type=Path, help="default: the configured dataset")
+    commands.add_parser("ingest-m5", help="convert the configured M5 stores to Parquet")
     args = parser.parse_args(argv)
 
     configure_logging()
@@ -33,6 +37,8 @@ def main(argv: Sequence[str] = ()) -> int:
         configure_logging(settings.log_level)
         if args.command == "quality":
             return report_quality(settings, args.path)
+        if args.command == "ingest-m5":
+            return ingest_m5(settings)
         settings.create_directories()
     except DemandIQError as exc:
         logger.error("%s", exc)
@@ -43,11 +49,27 @@ def main(argv: Sequence[str] = ()) -> int:
 
 
 def report_quality(settings: Settings, path: Path | None) -> int:
-    report = get_adapter(settings, path).quality_report()
-    print(report.to_text())
-    for written in report.write(settings.reports_dir):
-        logger.info("Report written to %s", written)
-    return 0 if report.passed else 1
+    passed = True
+    for adapter in get_adapters(settings, path):
+        report = adapter.quality_report()
+        print(report.to_text())
+        for written in report.write(settings.reports_dir):
+            logger.info("Report written to %s", written)
+        passed = passed and report.passed
+    return 0 if passed else 1
+
+
+def ingest_m5(settings: Settings) -> int:
+    # One store at a time, so memory use does not grow with the number of stores.
+    for store in settings.m5_stores:
+        started = time.perf_counter()
+        output, report = ingest_store(settings, store)
+        print(report.to_text())
+        logger.info(
+            "Saved %s (%.1f MB) in %.1f seconds",
+            output, output.stat().st_size / 1e6, time.perf_counter() - started,
+        )
+    return 0
 
 
 if __name__ == "__main__":

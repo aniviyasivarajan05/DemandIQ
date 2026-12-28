@@ -11,7 +11,7 @@ from demandiq.errors import ConfigurationError, DatasetError, DataValidationErro
 from demandiq.ingestion.base import DatasetAdapter, read_csv
 from demandiq.ingestion.common_csv import CommonCsvAdapter
 from demandiq.ingestion.preprocessing import clean_sales
-from demandiq.ingestion.registry import get_adapter
+from demandiq.ingestion.registry import get_adapters
 from demandiq.validation.checks import validate_sales
 from demandiq.validation.schema import COLUMN_NAMES
 
@@ -249,13 +249,13 @@ def test_dataset_is_selected_by_configuration(tmp_path, monkeypatch):
     assert load_settings(env_file).dataset_path == PROJECT_ROOT / "data" / "raw" / "csv"
     monkeypatch.setenv("DEMANDIQ_DATASET", " CSV ")
     monkeypatch.setenv("DEMANDIQ_DATASET_PATH", "tests/data/valid.csv")
-    adapter = get_adapter(load_settings(env_file))
+    (adapter,) = get_adapters(load_settings(env_file))
     assert isinstance(adapter, CommonCsvAdapter)
     assert len(adapter.load().frame) == 4
 
     monkeypatch.setenv("DEMANDIQ_DATASET", "unknown")
     with pytest.raises(ConfigurationError, match="DEMANDIQ_DATASET must be one of csv.*unknown"):
-        get_adapter(load_settings(env_file))
+        get_adapters(load_settings(env_file))
 
 
 @pytest.mark.parametrize("name, code", [("valid.csv", 0), ("invalid.csv", 1)])

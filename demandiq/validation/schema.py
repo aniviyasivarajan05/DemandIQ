@@ -58,14 +58,20 @@ class ParsedSales:
     def negative(self, name: str) -> pd.Series:
         return self.values[name] < 0
 
-    def exact_duplicates(self) -> pd.Series:
-        """Usable rows that repeat an earlier usable row in full."""
-        return self.values[self.usable].duplicated().reindex(self.values.index, fill_value=False)
+    def duplicates(self) -> tuple[pd.Series, pd.Series]:
+        """Return masks of exact repeats and of rows that conflict on the same key.
 
-    def conflicts(self) -> pd.Series:
-        """Usable rows that share a key with a row holding different values."""
-        distinct = self.values[self.usable & ~self.exact_duplicates()]
-        return distinct.duplicated(KEY, keep=False).reindex(self.values.index, fill_value=False)
+        Only usable rows are compared. The first of several identical rows is not a repeat.
+        """
+        usable = self.values[self.usable]
+        shared = usable[usable.duplicated(KEY, keep=False)]
+        repeats = shared.duplicated()
+        conflicts = shared[~repeats].duplicated(KEY, keep=False)
+        index = self.values.index
+        return (
+            repeats.reindex(index, fill_value=False),
+            conflicts.reindex(index, fill_value=False),
+        )
 
 
 def parse_sales(frame: pd.DataFrame) -> ParsedSales:
@@ -105,6 +111,8 @@ def _parse(raw: pd.Series, kind: str) -> tuple[pd.Series, pd.Series, pd.Series]:
     elif kind == "number":
         numbers = pd.to_numeric(text, errors="coerce")
         parsed = _finite(numbers.astype("Float64").astype("float64"))
+    elif missing.all():
+        parsed = pd.Series(pd.NA, index=raw.index, dtype="boolean")
     else:
         parsed = text.str.lower().map(BOOLEANS).astype("boolean")
     return parsed, missing, padded

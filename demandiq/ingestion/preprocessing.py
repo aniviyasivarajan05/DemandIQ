@@ -1,6 +1,7 @@
 """Clean data in the common sales format, recording every change."""
 
 import logging
+from collections.abc import Sequence
 
 import pandas as pd
 
@@ -13,12 +14,14 @@ from demandiq.validation.schema import (
 logger = logging.getLogger(__name__)
 
 
-def clean_sales(frame: pd.DataFrame) -> tuple[pd.DataFrame, list[Change]]:
+def clean_sales(
+    frame: pd.DataFrame, extra_columns: Sequence[str] = ()
+) -> tuple[pd.DataFrame, list[Change]]:
     """Return typed, valid rows and the list of changes made to get there.
 
     A dropped row is counted once, under the first reason that applies. Rows that
     disagree about the same date, store and product raise an error, because choosing
-    between them would be a guess.
+    between them would be a guess. `extra_columns` are kept unchanged.
     """
     absent = [name for name in REQUIRED if name not in frame]
     if absent:
@@ -30,7 +33,7 @@ def clean_sales(frame: pd.DataFrame) -> tuple[pd.DataFrame, list[Change]]:
         if count:
             changes.append(Change(action, column, int(count), unit, description))
 
-    extra = [str(name) for name in frame.columns if name not in COLUMN_NAMES]
+    extra = [str(name) for name in frame.columns if name not in (*COLUMN_NAMES, *extra_columns)]
     record("drop_column", None, len(extra), "columns",
            f"dropped, outside the common format: {', '.join(extra)}")
 
@@ -71,4 +74,6 @@ def clean_sales(frame: pd.DataFrame) -> tuple[pd.DataFrame, list[Change]]:
 
     for change in changes:
         logger.warning("Preprocessing: %d %s %s", change.count, change.unit, change.description)
+    for name in extra_columns:
+        values[name] = frame[name].array
     return values[keep].reset_index(drop=True), changes

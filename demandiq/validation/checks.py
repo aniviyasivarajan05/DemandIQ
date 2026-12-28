@@ -1,5 +1,6 @@
 """Check a dataset against the common sales format."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import pandas as pd
@@ -21,8 +22,15 @@ class Issue:
     example_rows: tuple[int, ...] = ()  # Row 1 is the first row after the header.
 
 
-def validate_sales(frame: pd.DataFrame, parsed: ParsedSales | None = None) -> list[Issue]:
-    """Return every problem found; an empty list means the data is fully valid."""
+def validate_sales(
+    frame: pd.DataFrame,
+    parsed: ParsedSales | None = None,
+    extra_columns: Sequence[str] = (),
+) -> list[Issue]:
+    """Return every problem found; an empty list means the data is fully valid.
+
+    `extra_columns` are dataset-specific columns that are expected but not checked.
+    """
     issues = []
     absent = [name for name in REQUIRED if name not in frame]
     if absent:
@@ -31,7 +39,7 @@ def validate_sales(frame: pd.DataFrame, parsed: ParsedSales | None = None) -> li
             "missing_column", "error", None, len(absent),
             f"Required columns are missing: {', '.join(absent)}. Columns found: {found}",
         ))
-    extra = [str(name) for name in frame.columns if name not in COLUMN_NAMES]
+    extra = [str(name) for name in frame.columns if name not in (*COLUMN_NAMES, *extra_columns)]
     if extra:
         issues.append(Issue(
             "unexpected_column", "warning", None, len(extra),
@@ -44,13 +52,13 @@ def validate_sales(frame: pd.DataFrame, parsed: ParsedSales | None = None) -> li
     parsed = parsed or parse_sales(frame)
 
     def check(code, severity, column, mask, text):
-        rows = [int(position) + 1 for position in mask.to_numpy().nonzero()[0]]
-        if rows:
-            shown = ", ".join(map(str, rows[:MAX_EXAMPLES]))
-            more = ", ..." if len(rows) > MAX_EXAMPLES else ""
+        positions = mask.to_numpy().nonzero()[0]
+        count = len(positions)
+        if count:
+            examples = tuple(int(position) + 1 for position in positions[:MAX_EXAMPLES])
+            shown = ", ".join(map(str, examples)) + (", ..." if count > MAX_EXAMPLES else "")
             issues.append(Issue(
-                code, severity, column, len(rows),
-                f"{text} in {len(rows)} row(s): {shown}{more}", tuple(rows[:MAX_EXAMPLES]),
+                code, severity, column, count, f"{text} in {count} row(s): {shown}", examples,
             ))
 
     for column in COLUMNS:
@@ -69,9 +77,10 @@ def validate_sales(frame: pd.DataFrame, parsed: ParsedSales | None = None) -> li
 
     # Without every key column, unrelated rows would look like duplicates.
     if not absent:
-        check("duplicate_row", "error", None, parsed.exact_duplicates(),
+        repeats, conflicts = parsed.duplicates()
+        check("duplicate_row", "error", None, repeats,
               "An earlier row is repeated exactly")
-        check("conflicting_rows", "error", None, parsed.conflicts(),
+        check("conflicting_rows", "error", None, conflicts,
               f"The same {', '.join(KEY)} appears with different values")
     return issues
 

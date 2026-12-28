@@ -18,14 +18,21 @@ class Settings:
     log_level: str
     dataset: str
     dataset_path: Path
+    m5_stores: tuple[str, ...]
 
     @property
     def m5_dir(self) -> Path:
+        if self.dataset == "m5":
+            return self.dataset_path
         return self.data_dir / "raw" / "m5"
 
     @property
     def reports_dir(self) -> Path:
         return self.data_dir / "reports"
+
+    @property
+    def processed_dir(self) -> Path:
+        return self.data_dir / "processed"
 
     def create_directories(self) -> None:
         try:
@@ -51,9 +58,14 @@ def load_settings(env_file: Path = PROJECT_ROOT / ".env") -> Settings:
     dataset = (values.get("DEMANDIQ_DATASET") or "csv").strip().lower()
     configured_path = (values.get("DEMANDIQ_DATASET_PATH") or "").strip()
     dataset_path = PROJECT_ROOT / configured_path if configured_path else data_dir / "raw" / dataset
+    stores = (values.get("DEMANDIQ_M5_STORES") or "CA_1").upper().split(",")
+    m5_stores = tuple(dict.fromkeys(store.strip() for store in stores if store.strip()))
+    if not m5_stores:
+        raise ConfigurationError("DEMANDIQ_M5_STORES must list at least one store, such as CA_1")
     return Settings(
         data_dir=data_dir.resolve(),
         log_level=log_level,
         dataset=dataset,
         dataset_path=dataset_path.resolve(),
+        m5_stores=m5_stores,
     )

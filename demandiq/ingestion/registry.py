@@ -6,17 +6,21 @@ from demandiq.config import Settings
 from demandiq.errors import ConfigurationError
 from demandiq.ingestion.base import DatasetAdapter
 from demandiq.ingestion.common_csv import CommonCsvAdapter
+from demandiq.ingestion.m5 import M5Adapter
 
-ADAPTERS: dict[str, type[DatasetAdapter]] = {
-    adapter.name: adapter for adapter in (CommonCsvAdapter,)
-}
+DATASETS = ("csv", "m5")
 
 
-def get_adapter(settings: Settings, path: Path | None = None) -> DatasetAdapter:
-    """Build the configured adapter. `path` overrides the configured location."""
-    adapter = ADAPTERS.get(settings.dataset)
-    if adapter is None:
-        raise ConfigurationError(
-            f"DEMANDIQ_DATASET must be one of {', '.join(ADAPTERS)}; got {settings.dataset!r}"
-        )
-    return adapter(path or settings.dataset_path)
+def get_adapters(settings: Settings, path: Path | None = None) -> list[DatasetAdapter]:
+    """Build the configured adapters: one per store for M5, otherwise a single one.
+
+    `path` overrides the configured location.
+    """
+    path = path or settings.dataset_path
+    if settings.dataset == "csv":
+        return [CommonCsvAdapter(path)]
+    if settings.dataset == "m5":
+        return [M5Adapter(path, store) for store in settings.m5_stores]
+    raise ConfigurationError(
+        f"DEMANDIQ_DATASET must be one of {', '.join(DATASETS)}; got {settings.dataset!r}"
+    )

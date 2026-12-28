@@ -1,6 +1,7 @@
 """Data quality report, as JSON and readable text."""
 
 import json
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,7 +10,7 @@ import pandas as pd
 
 from demandiq.errors import DatasetError
 from demandiq.validation.checks import Issue, absent_optional_columns, validate_sales
-from demandiq.validation.schema import parse_sales
+from demandiq.validation.schema import ParsedSales, parse_sales
 
 
 @dataclass(frozen=True)
@@ -24,8 +25,18 @@ class Change:
 
 
 @dataclass(frozen=True)
+class Reconciliation:
+    """One figure calculated separately from the raw files and from the saved output."""
+
+    name: str
+    raw: int | float | str
+    output: int | float | str
+    matches: bool
+
+
+@dataclass(frozen=True)
 class QualityReport:
-    """The state of a dataset as it was read, plus any preprocessing applied afterwards."""
+    """The state of a dataset as it was read, plus what was done with it afterwards."""
 
     dataset: str
     source: str
@@ -40,6 +51,7 @@ class QualityReport:
     issues: tuple[Issue, ...]
     changes: tuple[Change, ...] = ()
     rows_after_changes: int | None = None
+    reconciliation: tuple[Reconciliation, ...] = ()
 
     @property
     def errors(self) -> list[Issue]:
@@ -47,7 +59,7 @@ class QualityReport:
 
     @property
     def passed(self) -> bool:
-        return not self.errors
+        return not self.errors and all(item.matches for item in self.reconciliation)
 
     def with_changes(self, changes: list[Change], rows: int) -> "QualityReport":
         return replace(self, changes=tuple(changes), rows_after_changes=rows)
@@ -80,6 +92,12 @@ class QualityReport:
             if not self.changes:
                 lines.append("  none")
             lines.append(f"  Rows: {self.rows} before, {self.rows_after_changes} after")
+        if self.reconciliation:
+            lines += ["", "Reconciliation (raw files / saved output):"]
+            lines += [
+                f"  [{'OK' if item.matches else 'MISMATCH'}] {item.name}: {item.raw} / {item.output}"
+                for item in self.reconciliation
+            ]
         return "\n".join(lines) + "\n"
 
     def write(self, directory: Path) -> tuple[Path, Path]:
@@ -95,8 +113,14 @@ class QualityReport:
         return json_path, text_path
 
 
-def build_report(frame: pd.DataFrame, dataset: str, source: Path | str) -> QualityReport:
-    parsed = parse_sales(frame)
+def build_report(
+    frame: pd.DataFrame,
+    dataset: str,
+    source: Path | str,
+    parsed: ParsedSales | None = None,
+    extra_columns: Sequence[str] = (),
+) -> QualityReport:
+    parsed = parsed or parse_sales(frame)
     dates = parsed.values["date"].dropna()
     return QualityReport(
         dataset=dataset,
@@ -109,5 +133,5 @@ def build_report(frame: pd.DataFrame, dataset: str, source: Path | str) -> Quali
         products=int(parsed.values["product_id"].nunique()),
         first_date=None if dates.empty else dates.min().date().isoformat(),
         last_date=None if dates.empty else dates.max().date().isoformat(),
-        issues=tuple(validate_sales(frame, parsed)),
+        issues=tuple(validate_sales(frame, parsed, extra_columns)),
     )
