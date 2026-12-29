@@ -5,7 +5,6 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pandas as pd
-import pyarrow as pa
 
 from demandiq.config import Settings
 from demandiq.errors import DatasetError
@@ -20,6 +19,8 @@ def load_processed(
     filters: list[tuple] | None = None,
 ) -> pd.DataFrame:
     """Read a converted dataset, or only some of its columns and rows."""
+    from pyarrow import ArrowException  # Not needed by the API, which reads no files.
+
     path = processed_path(settings, name)
     if not path.is_file():
         command = "ingest-m5"
@@ -31,7 +32,7 @@ def load_processed(
         )
     try:
         return pd.read_parquet(path, columns=columns, filters=filters)
-    except (OSError, pa.ArrowException) as exc:
+    except (OSError, ArrowException) as exc:
         raise DatasetError(f"Cannot read {path}: {exc}") from exc
 
 

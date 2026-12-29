@@ -6,6 +6,7 @@ import pandas as pd
 from sklearn.metrics import adjusted_rand_score
 
 from demandiq.analytics import baskets, clustering, customers
+from demandiq.analytics.notes import GROCERY_NOTE, RETAIL_NOTE
 from demandiq.analytics.output import save_analysis
 from demandiq.charts import BLUE, bar_chart, heatmap, multi_line_chart
 from demandiq.config import Settings
@@ -15,12 +16,6 @@ from demandiq.storage import load_processed
 # Averages over fewer cohorts say more about those cohorts than about customers in general.
 MIN_CHART_COHORTS = 6
 RETAIL, GROCERY = "online_retail_ii", "instacart"
-RETAIL_NOTE = (
-    "These are patterns in past transactions of one UK online retailer, not causes. Its customers "
-    "are unrelated to those of any other dataset.")
-GROCERY_NOTE = (
-    "These are patterns in past Instacart orders, not causes. The data has no dates, prices or "
-    "quantities, and its users are unrelated to the customers of any other dataset.")
 LINE_COLUMNS = [
     "invoice_id", "stock_code", "description", "quantity", "invoiced_at", "unit_price",
     "customer_id", "code_type", "line_type", "is_return"]

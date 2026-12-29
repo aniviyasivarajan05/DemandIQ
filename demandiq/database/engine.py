@@ -3,8 +3,6 @@
 import logging
 from pathlib import Path
 
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
@@ -49,6 +47,10 @@ def reason(error: Exception) -> str:
 
 def migrate(engine: Engine, revision: str = "head") -> None:
     """Bring the tables to a revision, in one transaction."""
+    # Imported here because the API uses this module and never changes the tables.
+    from alembic import command
+    from alembic.config import Config
+
     config = Config()
     config.set_main_option("script_location", str(MIGRATIONS).replace("%", "%%"))
     try:

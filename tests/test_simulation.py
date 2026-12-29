@@ -168,7 +168,7 @@ def test_commands_repeat_their_results(copied, monkeypatch, capsys):  # noqa: F8
     folder = copied.data_dir / "inventory" / "m5_S1"
     names = {"recommend": "recommendations", "simulate": "simulation", "scenarios": "scenarios"}
     saved = {}
-    for turn in range(2):
+    for _ in range(2):
         for command, name in names.items():
             assert main([command]) == 0
             output = capsys.readouterr().out

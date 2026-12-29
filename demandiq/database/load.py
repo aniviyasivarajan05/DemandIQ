@@ -83,6 +83,22 @@ def load_database(settings: Settings) -> dict:
     return {"rows": counts, "bytes": size, "seconds": time.perf_counter() - started}
 
 
+
+def loaded_version(settings: Settings) -> str | None:
+    """The time of the last load, which identifies the version of the results. None without one."""
+    engine = make_engine(database_url(settings))
+    try:
+        with engine.connect() as connection:
+            if connection.scalar(select(func.to_regclass(m.LoadRecord.__tablename__))) is None:
+                return None
+            found = connection.scalar(select(func.max(m.LoadRecord.loaded_at)))
+            return found.isoformat() if found else None
+    except SQLAlchemyError as exc:
+        raise DatabaseError(f"The database is not available ({reason(exc)})") from None
+    finally:
+        engine.dispose()
+
+
 # Reading
 
 

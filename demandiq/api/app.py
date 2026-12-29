@@ -17,7 +17,7 @@ from starlette.exceptions import HTTPException
 
 from demandiq import __version__
 from demandiq.api import routes
-from demandiq.api.database import NotFound, PastErrors, Refused, Unavailable
+from demandiq.api.database import NotFound, PastErrors, Refused, RequestLimit, TooMany, Unavailable
 from demandiq.config import Settings, load_settings
 from demandiq.database.engine import database_url, make_engine, reason
 from demandiq.logging_config import configure_logging
@@ -43,7 +43,7 @@ A value calculated from several types has the last of them in this table. `notes
 values. Shares are fractions: 0.25 is 25%.
 
 **Errors** have the form `{"error": {"code", "message", "problems"}}`: 404 for something that does not
-exist, 422 for input that is not valid, 503 when the database or its data is not available.
+exist, 422 for input that is not valid, 429 for too many simulations in a minute, 503 when the database or its data is not available.
 """
 
 
@@ -63,8 +63,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_tags=routes.TAGS)
     app.state.engine = engine
     app.state.past_errors = PastErrors()
-    # Simulations use a whole processor core, so only two run at a time.
-    app.state.simulations = threading.BoundedSemaphore(2)
+    # A simulation takes under a second but much memory, so they run one after the other.
+    app.state.simulations = threading.BoundedSemaphore(1)
+    app.state.request_limit = RequestLimit(settings.simulations_per_minute)
     app.include_router(routes.router, prefix="/api/v1")
     add_error_handlers(app)
     app.middleware("http")(log_request)
@@ -98,8 +99,11 @@ async def log_request(request: Request, call_next):
     return response
 
 
-def error(status: int, code: str, message: str, problems: list[dict] | None = None) -> JSONResponse:
-    headers = {"Retry-After": "10"} if status == 503 else None
+def error(
+    status: int, code: str, message: str, problems: list[dict] | None = None, wait: int | None = None,
+) -> JSONResponse:
+    wait = 10 if status == 503 else wait
+    headers = {"Retry-After": str(wait)} if wait else None
     return JSONResponse(
         {"error": {"code": code, "message": message, "problems": problems or []}}, status, headers)
 
@@ -116,6 +120,10 @@ def add_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(Unavailable)
     def unavailable(request: Request, exc: Unavailable):
         return error(503, "unavailable", str(exc))
+
+    @app.exception_handler(TooMany)
+    def too_many(request: Request, exc: TooMany):
+        return error(429, "too_many_requests", str(exc), wait=exc.wait)
 
     @app.exception_handler(RequestValidationError)
     def invalid(request: Request, exc: RequestValidationError):

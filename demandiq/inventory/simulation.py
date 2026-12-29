@@ -146,13 +146,16 @@ def sample_demand(
     forecast = forecast.to_numpy("float64")
     size = np.column_stack([error_size(forecast[:, day], day + 1) for day in range(horizon)])
 
-    past = past.assign(
-        error=(past["units_sold"] - past["forecast"]) / error_size(past["forecast"], past["days"]),
-        kind=past["category"] + "/" + past["volume"])
+    # Kinds are joined per product, not per row, which would take much more memory.
+    past = past[["window", "product_id", "category", "volume", "days"]].assign(
+        error=(past["units_sold"] - past["forecast"]) / error_size(past["forecast"], past["days"]))
     periods = []
     for _, rows in past.groupby("window"):
-        errors = rows.pivot(index=["kind", "product_id"], columns="days", values="error")
-        kind = errors.index.get_level_values("kind").to_numpy(str)
+        errors = rows.pivot(index="product_id", columns="days", values="error")
+        named = rows.drop_duplicates("product_id").set_index("product_id").loc[errors.index]
+        kind = (named["category"] + "/" + named["volume"]).to_numpy(str)
+        order = np.argsort(kind, kind="stable")
+        errors, kind = errors.iloc[order], kind[order]
         donors = {name: np.flatnonzero(kind == name) for name in groups}
         everyone = np.arange(len(errors))
         periods.append((errors.to_numpy("float64"), {

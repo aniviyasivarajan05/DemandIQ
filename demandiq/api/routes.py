@@ -1,6 +1,7 @@
 """The endpoints, all below /api/v1."""
 
 import datetime as dt
+import time
 from dataclasses import replace
 from typing import Annotated, Literal
 
@@ -10,9 +11,8 @@ from sqlalchemy import Select, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from demandiq import __version__
-from demandiq.analytics.market_reports import GROCERY_NOTE, RETAIL_NOTE
+from demandiq.analytics.notes import GROCERY_NOTE, PRICE_NOTE, PROMOTION_NOTE, RETAIL_NOTE
 from demandiq.analytics.pricing import price_what_if
-from demandiq.analytics.pricing_reports import PRICE_NOTE, PROMOTION_NOTE
 from demandiq.api import schemas as s
 from demandiq.api.database import (
     NotFound, Refused, Store, Unavailable, fetch, get_session, loaded_at, paged, read_assumptions,
@@ -118,6 +118,12 @@ def default_model(session: Session, store: Store) -> m.ModelRun:
 
 
 # Status
+
+
+@router.get("/live", tags=["status"], summary="Whether the API itself runs, without asking the database")
+async def live() -> s.Live:
+    """For process monitors: restarting the API does not help when the database is away."""
+    return s.Live(status="ok")
 
 
 @router.get("/health", tags=["status"], summary="Whether the API and its database work")
@@ -412,7 +418,13 @@ def simulation(session: Database, store: ChosenStore) -> s.Reply[s.Simulation]:
         simulated_stock=store.simulated)
 
 
-@router.post("/simulation/run", tags=["inventory"], summary="Simulate some products with other assumptions")
+def limit_simulations(request: Request) -> None:
+    request.app.state.request_limit.check(request.client.host if request.client else "", time.monotonic())
+
+
+@router.post("/simulation/run", tags=["inventory"], summary="Simulate some products with other assumptions",
+             dependencies=[Depends(limit_simulations)],
+             responses={429: {"model": s.ErrorReply, "description": "Too many simulations in a minute"}})
 def run_simulation(
     session: Database, store: ChosenStore, request: Request, wanted: s.SimulationRequest,
 ) -> s.Reply[s.SimulatorReply]:

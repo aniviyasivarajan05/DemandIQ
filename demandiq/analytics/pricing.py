@@ -10,7 +10,6 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
-import statsmodels.api as sm
 
 from demandiq.analytics.effects import Z_95, fit_effects
 from demandiq.errors import DatasetError
@@ -124,7 +123,7 @@ def department_elasticities(weekly: pd.DataFrame) -> pd.DataFrame:
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(lambda job: _department(job[2], job[3]), jobs))
     table = {}
-    for (department, suffix, part, _), (estimate, error, products) in zip(jobs, results):
+    for (department, suffix, _, _), (estimate, error, products) in zip(jobs, results):
         row = table.setdefault(department, {"department": department})
         row[f"elasticity{suffix}"] = estimate
         row[f"low{suffix}"] = estimate - Z_95 * error
@@ -217,6 +216,9 @@ def fit_product(rows: pd.DataFrame, calendar: pd.DataFrame) -> tuple[float, floa
     therefore measured: the prices are moved in time against the unexplained sales, and the
     typical coefficient that arises by accident is the error.
     """
+    # Imported here because the API uses the what-if below, and statsmodels takes a lot of memory.
+    import statsmodels.api as sm
+
     time = rows["week"].to_numpy() / 52
     angles = 2 * np.pi * np.outer(time, [1, 2])
     controls = np.column_stack([

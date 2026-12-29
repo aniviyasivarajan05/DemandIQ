@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 
 from demandiq.analytics import pricing, promotions
+from demandiq.analytics.notes import PRICE_NOTE, PROMOTION_NOTE
 from demandiq.analytics.output import save_analysis
 from demandiq.charts import bar_chart, interval_chart
 from demandiq.config import Settings
@@ -13,16 +14,6 @@ from demandiq.errors import DatasetError
 from demandiq.storage import load_processed
 
 M5, FAVORITA, ROSSMANN = "m5", "favorita", "rossmann"
-NO_PROFIT = "There is no cost data, so profit and return on promotions are not calculated."
-PRICE_NOTE = (
-    "These are associations, not proven effects of price. Prices are not changed at random: they may "
-    "be cut because a product sells badly or is being cleared, or together with advertising that the "
-    f"data does not record. {NO_PROFIT}")
-PROMOTION_NOTE = (
-    "These are associations, not proven effects of promotions. Promotions are planned: they are often "
-    "placed in busy periods, on popular products and together with advertising or lower prices, which "
-    "raise sales as well. Customers may also buy earlier instead of more, which makes the days without "
-    f"promotions look weaker. {NO_PROFIT}")
 
 
 def elasticity_directory(settings: Settings, store: str) -> Path:

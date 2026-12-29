@@ -305,6 +305,20 @@ def test_simulator(connected, client, downloads):  # noqa: F811
     assert downloads["simulation.csv"]["total_cost"].tolist() == pytest.approx(wanted)
 
 
+def test_too_many_simulations_are_explained(client, monkeypatch):  # noqa: F811
+    message = "Too many simulations were requested. Try again in 9 seconds"
+
+    def handler(request):
+        if request.method == "POST":
+            return httpx2.Response(429, json=error_body("too_many_requests", message))
+        return httpx2.Response(200, json=client.get(request.url.raw_path.decode()).json())
+
+    answer_with(monkeypatch, handler)
+    app = show("simulator")
+    next(item for item in app.button if item.label == "Run simulation").click().run()
+    assert message in text(app) and not app.exception and "Choose assumptions" not in text(app)
+
+
 def test_simulator_limits_are_those_of_the_api(connected, client):  # noqa: F811
     fields = client.get("/openapi.json").json()["components"]["schemas"]["SimulationRequest"]["properties"]
     limits = {}

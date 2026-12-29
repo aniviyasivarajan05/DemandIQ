@@ -11,7 +11,8 @@ def clean_state(monkeypatch):
                  "SERVICE_LEVEL", "ORDERING_COST", "HOLDING_RATE", "UNIT_COST_SHARE", "STOCK_PATH",
                  "PACK_SIZE", "MINIMUM_ORDER", "COVER_LIMIT_DAYS", "COVER_LIMIT_DAYS_FOOD",
                  "ORDER_BUDGET", "SALVAGE_SHARE", "SELLING_PERIOD_DAYS", "FIXED_COVER_WEEKS",
-                 "SIMULATION_RUNS", "SIMULATION_DAYS", "CORS_ORIGINS", "API_URL"):
+                 "SIMULATION_RUNS", "SIMULATION_DAYS", "CORS_ORIGINS", "API_URL",
+                 "SIMULATIONS_PER_MINUTE"):
         monkeypatch.delenv(f"DEMANDIQ_{name}", raising=False)
     # Blank wins over .env, so no test can reach the real database.
     monkeypatch.setenv("DEMANDIQ_DATABASE_URL", "")

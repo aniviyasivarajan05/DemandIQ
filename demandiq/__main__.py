@@ -28,6 +28,9 @@ python -m demandiq recommend       recommend what to order, how much and why
 python -m demandiq simulate        compare the recommended policy with a simple one, day by day
 python -m demandiq scenarios       repeat the simulation with other demand, lead times and costs
 python -m demandiq load-database   copy the saved results to PostgreSQL for the API
+python -m demandiq monitor         check data quality, drift, forecast errors and interval coverage
+python -m demandiq record-runs     record the saved backtest and final test results in MLflow
+python -m demandiq pipeline        run the steps for M5 that are not finished, in order
 
 `quality`, `ingest` and the commands from `segment-customers` to `promotion-revenue` accept --dataset NAME to use another
 dataset than the configured one.
@@ -65,7 +68,7 @@ logger = logging.getLogger("demandiq")
 DEMAND_COMMANDS = (
     "explore", "build-features", "forecast", "train-models", "backtest", "backtest-weekly",
     "forecast-quantiles", "backtest-lstm", "evaluate-holdout", "sample-stock", "inventory",
-    "recommend", "simulate", "scenarios",
+    "recommend", "simulate", "scenarios", "monitor", "record-runs", "pipeline",
 )
 # Command: the analysis it performs, the dataset it is written for, the function and the help text.
 MARKET_COMMANDS = {
@@ -135,6 +138,14 @@ def main(argv: Sequence[str] = ()) -> int:
     commands.add_parser("simulate", help="compare the recommended order policy with a simple one")
     commands.add_parser("scenarios", help="simulate other demand, lead times, budgets and costs")
     commands.add_parser("load-database", help="copy the saved results to PostgreSQL for the API")
+    commands.add_parser(
+        "monitor", help="check data quality, input drift, forecast errors and interval coverage")
+    commands.add_parser("record-runs", help="record the saved model results in MLflow, without training")
+    pipeline = commands.add_parser("pipeline", help="run the M5 steps that are not finished, in order")
+    pipeline.add_argument("--plan", action="store_true", help="show what would run, and stop")
+    pipeline.add_argument(
+        "--rerun", action="append", default=[], metavar="STEP",
+        help="run this step even if it is finished; not possible for steps that train models")
     args = parser.parse_args(argv)
 
     configure_logging()
@@ -201,6 +212,14 @@ def main(argv: Sequence[str] = ()) -> int:
             logger.info("Loaded %d rows in %.1f seconds. Database size: %.1f MB",
                         sum(result["rows"].values()), result["seconds"], result["bytes"] / 1e6)
             return 0
+        if args.command == "monitor":
+            return monitor(settings)
+        if args.command == "record-runs":
+            from demandiq.tracking import record_runs
+
+            return backtest(settings, record_runs)
+        if args.command == "pipeline":
+            return run_steps(settings, args.plan, args.rerun)
         settings.create_directories()
     except DemandIQError as exc:
         logger.error("%s", exc)
@@ -324,6 +343,26 @@ def backtest(settings: Settings, run) -> int:
         directory, summary = run(settings, store)
         print(summary)
         logger.info("Saved %s in %.1f seconds", directory, time.perf_counter() - started)
+    return 0
+
+
+def monitor(settings: Settings) -> int:
+    from demandiq.monitoring import FAIL, monitor_store, read_status
+
+    backtest(settings, monitor_store)
+    return int(any(read_status(settings, store) == FAIL for store in settings.m5_stores))
+
+
+def run_steps(settings: Settings, plan_only: bool, rerun: list[str]) -> int:
+    # Imported here because it loads every part of the project.
+    from demandiq import pipeline
+
+    if plan_only:
+        for store, name, action, why in pipeline.plan(settings, rerun):
+            print(f"{store:8}{name:20}{action:8}{why}")
+        return 0
+    done = pipeline.run_pipeline(settings, rerun)
+    print("\n".join(f"{name:30}{action}" for name, action in done.items()))
     return 0
 
 

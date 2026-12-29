@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# The jobs only read the code. They publish nothing and use no secrets.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  checks:
+    name: Lint and security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # The whole history, for the search for secrets.
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Lint
+        run: |
+          pip install "$(grep '^ruff==' requirements-dev.txt)" "$(grep '^pip-audit==' requirements-dev.txt)"
+          ruff check --output-format github .
+      - name: Search the history for secrets
+        run: docker run --rm --volume "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --no-banner
+      # The two exceptions are explained under "Security" in README.md. Neither has a fixed version.
+      - name: Known vulnerabilities, API
+        run: pip-audit --requirement requirements-api.txt
+      - name: Known vulnerabilities, dashboard
+        run: pip-audit --requirement requirements.txt --ignore-vuln CVE-2026-137940
+      - name: Known vulnerabilities, development
+        run: pip-audit --requirement requirements-dev.txt --ignore-vuln CVE-2026-137940 --ignore-vuln CVE-2026-92786
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: demandiq
+          POSTGRES_PASSWORD: only-for-this-job
+          POSTGRES_DB: demandiq_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U demandiq -d demandiq_test"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Run all tests
+        env:
+          DEMANDIQ_TEST_DATABASE_URL: postgresql://demandiq:only-for-this-job@127.0.0.1:5432/demandiq_test
+          # The test processes share the processor cores.
+          OMP_NUM_THREADS: "1"
+        run: python -m pytest -n auto --dist loadfile -ra
+
+  containers:
+    name: Images and compose
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      DEMANDIQ_DB_PASSWORD: onlyforthisjob
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - name: Build the API image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          target: api
+          load: true
+          tags: demandiq-api
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,scope=api,mode=max
+      - name: Build the dashboard image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          target: dashboard
+          load: true
+          tags: demandiq-dashboard
+          cache-from: type=gha,scope=dashboard
+          cache-to: type=gha,scope=dashboard,mode=max
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Start PostgreSQL, the API and the dashboard
+        run: docker compose -p demandiq-test up --detach --no-build --wait --wait-timeout 180
+      - name: Load synthetic data and test the containers
+        run: python -m pytest docker/test_compose.py -ra
+      - name: Image sizes and memory
+        if: always()
+        run: |
+          docker image ls --format 'table {{.Repository}}\t{{.Size}}' | grep -E 'REPOSITORY|demandiq'
+          docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}'
+      - name: Logs
+        if: failure()
+        run: docker compose -p demandiq-test logs --tail 200
+      - name: Stop
+        if: always()
+        run: docker compose -p demandiq-test down --volumes

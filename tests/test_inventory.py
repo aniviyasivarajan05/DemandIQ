@@ -94,7 +94,7 @@ def test_safety_stock_is_never_negative():
 def test_higher_service_and_longer_periods_never_lower_the_reorder_point():
     random = np.random.default_rng(0)
     past = pd.concat([make_past(random.gamma(1, 1, 250) - 1, 1).assign(
-        days=days, forecast=days, units_sold=lambda rows: np.maximum(
+        days=days, forecast=days, units_sold=lambda rows, days=days: np.maximum(
             days + np.sqrt(days) * (random.gamma(1, 1, len(rows)) - 1), 0))
         for days in range(1, 29)])
     demand = Demand(make_totals({"A": 0.05, "B": 1.0, "C": 12.0}), past)

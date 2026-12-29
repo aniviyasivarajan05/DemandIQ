@@ -1,10 +1,19 @@
-"""Charts and the HTML page shared by all reports."""
+"""Charts and the HTML page shared by all reports.
+
+Plotly is imported when the first chart is made. The API uses modules that can draw charts, but
+never draws one, and Plotly takes a lot of memory.
+"""
+
+from __future__ import annotations
 
 import html
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 import pandas as pd
-import plotly.graph_objects as go
+
+if TYPE_CHECKING:
+    import plotly.graph_objects as go
 
 BLUE, RED = "#257de0", "#ec4647"
 INK, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
@@ -49,6 +58,8 @@ def render_page(
 
 def bar_chart(table, label: str, value: str, number: str, horizontal: bool = False) -> go.Figure:
     """Bars with a value at each end; negative differences use the opposite color."""
+    import plotly.graph_objects as go
+
     names, values = table[label].astype(str), table[value].astype("float64")
     signed = number.startswith("+")
     colors = [RED if signed and amount < 0 else BLUE for amount in values]
@@ -76,6 +87,8 @@ def bar_chart(table, label: str, value: str, number: str, horizontal: bool = Fal
 
 
 def line_chart(table, x: str, y: str) -> go.Figure:
+    import plotly.graph_objects as go
+
     figure = go.Figure(go.Scatter(
         x=table[x], y=table[y], mode="lines", line={"color": BLUE, "width": 2},
         hovertemplate="%{x|%b %Y}: %{y:,.0f}<extra></extra>",
@@ -91,6 +104,8 @@ def curve_chart(
     x_number: str, y_number: str, x_title: str,
 ) -> go.Figure:
     """One line per series over a measured x. Points too close to a named one are named on hover."""
+    import plotly.graph_objects as go
+
     figure = go.Figure()
     space = 0.09 * (table[x].max() - table[x].min())
     for name, color in colors.items():
@@ -117,6 +132,8 @@ def interval_chart(
     table: pd.DataFrame, label: str, value: str, low: str, high: str, number: str
 ) -> go.Figure:
     """One dot per row with its interval, and a line at zero."""
+    import plotly.graph_objects as go
+
     names, values = table[label].astype(str), table[value].astype("float64")
     text = [f"{middle:{number}} ({bottom:{number}} to {top:{number}})"
             for middle, bottom, top in zip(values, table[low], table[high])]
@@ -142,6 +159,8 @@ def interval_chart(
 
 def heatmap(table: pd.DataFrame, number: str) -> go.Figure:
     """One cell per row and column of the table, darker for higher values, each with its value."""
+    import plotly.graph_objects as go
+
     values = table.astype("float64")
     text = [["" if pd.isna(value) else f"{value:{number}}" for value in row]
             for row in values.to_numpy()]
@@ -180,6 +199,8 @@ def multi_line_chart(
     table: pd.DataFrame, x: str, y: str, series: str, colors: dict[str, str], number: str
 ) -> go.Figure:
     """One line per value of `series`, with its fixed color from `colors`."""
+    import plotly.graph_objects as go
+
     figure = go.Figure()
     for name, color in colors.items():
         rows = table[table[series] == name]

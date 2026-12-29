@@ -69,6 +69,7 @@ class Settings:
     database_url: str | None = field(default=None, repr=False)
     test_database_url: str | None = field(default=None, repr=False)
     cors_origins: tuple[str, ...] = ()
+    simulations_per_minute: int = 30
     api_url: str = "http://127.0.0.1:8000"
 
     @property
@@ -175,6 +176,7 @@ def load_settings(env_file: Path = PROJECT_ROOT / ".env") -> Settings:
         database_url=_database_url(values, "DEMANDIQ_DATABASE_URL"),
         test_database_url=_database_url(values, "DEMANDIQ_TEST_DATABASE_URL"),
         cors_origins=_origins(values),
+        simulations_per_minute=_whole(values, "DEMANDIQ_SIMULATIONS_PER_MINUTE", 30, 1, 10_000),
         api_url=_api_url(values),
     )
 

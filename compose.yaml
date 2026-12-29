@@ -1,0 +1,55 @@
+# PostgreSQL, the API and the dashboard on this computer. See "Containers" in README.md.
+services:
+  database:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: demandiq
+      POSTGRES_DB: demandiq
+      POSTGRES_PASSWORD: ${DEMANDIQ_DB_PASSWORD:?Set DEMANDIQ_DB_PASSWORD to letters and digits of your choice}
+    # Only for `load-database`, which runs outside the containers.
+    ports: ["127.0.0.1:${DEMANDIQ_DB_PORT:-5433}:5432"]
+    volumes: ["database:/var/lib/postgresql/data"]
+    healthcheck:
+      # Over TCP, because the temporary server of the first start listens on its socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "demandiq", "-d", "demandiq"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  api:
+    build: {context: ., target: api}
+    image: demandiq-api
+    environment:
+      DEMANDIQ_DATABASE_URL: postgresql://demandiq:${DEMANDIQ_DB_PASSWORD}@database:5432/demandiq
+      # Only the server of the dashboard calls the API, so no website needs access.
+      DEMANDIQ_CORS_ORIGINS: ""
+      DEMANDIQ_SIMULATIONS_PER_MINUTE: ${DEMANDIQ_SIMULATIONS_PER_MINUTE:-30}
+    ports: ["127.0.0.1:${DEMANDIQ_API_PORT:-8000}:8000"]
+    depends_on:
+      database: {condition: service_healthy}
+    mem_limit: 512m
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  dashboard:
+    build: {context: ., target: dashboard}
+    image: demandiq-dashboard
+    environment:
+      DEMANDIQ_API_URL: http://api:8000
+    ports: ["127.0.0.1:${DEMANDIQ_DASHBOARD_PORT:-8501}:8501"]
+    depends_on:
+      api: {condition: service_healthy}
+    mem_limit: 512m
+    read_only: true
+    tmpfs: ["/tmp", "/home/app"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+volumes:
+  database:

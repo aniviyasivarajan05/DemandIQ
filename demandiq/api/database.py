@@ -1,6 +1,7 @@
 """Reading from the database for the API."""
 
 import datetime as dt
+import math
 import threading
 from collections.abc import Iterator
 
@@ -30,6 +31,36 @@ class Refused(Exception):
 
 class Unavailable(Exception):
     """The API cannot answer now, for a reason that is not the caller's."""
+
+
+class TooMany(Exception):
+    """The caller sent too many requests, and may send the next one after `wait` seconds."""
+
+    def __init__(self, wait: int):
+        super().__init__(f"Too many simulations were requested. Try again in {wait} seconds")
+        self.wait = wait
+
+
+class RequestLimit:
+    """At most `count` requests per address in any 60 seconds. Counted in the memory of this process."""
+
+    SECONDS = 60
+
+    def __init__(self, count: int):
+        self.count = count
+        self._lock = threading.Lock()
+        self._times: dict[str, list[float]] = {}
+
+    def check(self, address: str, now: float) -> None:
+        with self._lock:
+            # Addresses without recent requests are forgotten, so the memory stays small.
+            self._times = {
+                key: recent for key, times in self._times.items()
+                if (recent := [time for time in times if now - time < self.SECONDS])}
+            times = self._times.setdefault(address, [])
+            if len(times) >= self.count:
+                raise TooMany(max(1, math.ceil(times[0] + self.SECONDS - now)))
+            times.append(now)
 
 
 def get_session(request: Request) -> Iterator[Session]:
@@ -127,13 +158,20 @@ class PastErrors:
         rows = session.execute(
             select(m.Product.product_id, past.start_date, past.category, past.volume, past.forecast, past.units)
             .join(m.Product).where(m.Product.store_id == store.id)
-            .order_by(past.start_date, m.Product.product_id)).all()
-        horizon = len(rows[0].forecast)
-        ids, starts, categories, volumes, forecast, units = zip(*rows)
+            .order_by(past.start_date, m.Product.product_id), execution_options={"yield_per": 1_000})
+        # Rows are read in parts and numbers packed at once, because Python objects need much more memory.
+        ids, starts, categories, volumes, forecast, units = zip(*(
+            (*row[:4], np.array(row.forecast, "float64"), np.array(row.units, "float64")) for row in rows))
+        horizon = len(forecast[0])
+
+        def repeated(values):
+            # Repeats references to the same text, not the text itself.
+            return np.repeat(np.array(values, dtype=object), horizon)
+
         return pd.DataFrame({
-            "product_id": np.repeat(ids, horizon), "window": np.repeat([f"{day}" for day in starts], horizon),
-            "category": np.repeat(categories, horizon), "volume": np.repeat(volumes, horizon),
-            "days": np.tile(np.arange(1, horizon + 1), len(rows)),
+            "product_id": repeated(ids), "window": repeated([f"{day}" for day in starts]),
+            "category": repeated(categories), "volume": repeated(volumes),
+            "days": np.tile(np.arange(1, horizon + 1), len(ids)),
             "forecast": np.concatenate(forecast), "units_sold": np.concatenate(units)})
 
 

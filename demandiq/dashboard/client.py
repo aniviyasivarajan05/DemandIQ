@@ -77,7 +77,7 @@ def _request(address: str, method: str, path: str, **options) -> dict:
             raise ApiUnavailable("The API is not working at the moment") from exc
         raise ApiError("The API gave an answer that the dashboard does not understand") from exc
     message = ". ".join([message, *problems])
-    kinds = {404: ApiNotFound, 422: ApiRejected, 503: ApiUnavailable}
+    kinds = {404: ApiNotFound, 422: ApiRejected, 429: ApiRejected, 503: ApiUnavailable}
     raise kinds.get(response.status_code, ApiError)(message)
 
 

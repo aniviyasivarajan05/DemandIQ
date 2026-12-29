@@ -139,6 +139,10 @@ PairRow = row_model("PairRow", m.ProductPair)
 # Other responses
 
 
+class Live(BaseModel):
+    status: Literal["ok"]
+
+
 class Health(BaseModel):
     status: Literal["ok"]
     version: str

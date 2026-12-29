@@ -1,0 +1,9 @@
+# The API only. It answers from PostgreSQL and needs no training or chart libraries.
+python-dotenv==1.2.5
+numpy==2.5.5
+pandas==3.1.2
+SQLAlchemy==2.1.10
+psycopg[binary]==3.3.11
+# Prefect in requirements-dev.txt needs 0.165.
+fastapi==0.165.2
+uvicorn==0.58.0

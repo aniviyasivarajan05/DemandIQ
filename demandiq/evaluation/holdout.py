@@ -21,7 +21,7 @@ import pandas as pd
 from demandiq.config import Settings
 from demandiq.errors import DatasetError
 from demandiq.evaluation import lstm_backtest, quantile_backtest, weekly_backtest
-from demandiq.evaluation.backtest import Window, file_hash, is_finished, make_windows
+from demandiq.evaluation.backtest import Window, file_hash, is_finished
 from demandiq.evaluation.backtest_report import BASELINE, UNTUNED
 from demandiq.evaluation.lstm_backtest import add_lstm, run_window
 from demandiq.evaluation.metrics import score

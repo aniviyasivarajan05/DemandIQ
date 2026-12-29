@@ -7,6 +7,8 @@ datasets, which are written by hand.
 
 import json
 import shutil
+import subprocess
+import sys
 from dataclasses import replace
 
 import numpy as np
@@ -19,13 +21,16 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, inspect, select, text
 from sqlalchemy.exc import DBAPIError
 
+from demandiq import pipeline
 from demandiq.__main__ import main
 from demandiq.analytics.pricing import price_what_if
 from demandiq.api import routes, schemas
 from demandiq.api.app import MAX_BODY_BYTES, create_app
+from demandiq.api.database import RequestLimit, TooMany
 from demandiq.config import PROJECT_ROOT, load_settings
 from demandiq.database import load
 from demandiq.database import models as m
+from demandiq.database.load import loaded_version
 from demandiq.database.engine import is_test_database, make_engine, migrate
 from demandiq.errors import ConfigurationError, DatabaseError, DatasetError, ReconciliationError
 from tests.test_backtest import SALES, configure
@@ -151,7 +156,8 @@ def saved(ready, tmp_path_factory):  # noqa: F811
 
 @pytest.fixture(scope="module")
 def settings(saved, engine):
-    return replace(saved, database_url=engine.url.render_as_string(hide_password=False))
+    return replace(
+        saved, database_url=engine.url.render_as_string(hide_password=False), simulations_per_minute=10_000)
 
 
 @pytest.fixture(scope="module")
@@ -390,7 +396,7 @@ def test_load_without_a_server_is_explained(settings, monkeypatch):
 
 def test_every_endpoint_answers_and_labels_every_value(client):
     urls = {
-        "/health": "", "/datasets": "", "/datasets/{name}": "/datasets/m5_S1", "/overview": "", "/products": "",
+        "/live": "", "/health": "", "/datasets": "", "/datasets/{name}": "/datasets/m5_S1", "/overview": "", "/products": "",
         "/products/{product_id}": "/products/P01", "/products/{product_id}/sales": "/products/P01/sales",
         "/sales": "", "/forecasts": "", "/forecasts/totals": "", "/forecasts/{product_id}": "/forecasts/P01",
         "/models/comparison": "", "/models/final-test": "", "/inventory": "", "/inventory/summary": "",
@@ -408,7 +414,7 @@ def test_every_endpoint_answers_and_labels_every_value(client):
             return set().union(*(leaves(item, f"{prefix}.{name}".lstrip(".")) for name, item in value.items()))
         return {prefix}
 
-    answers = [get(client, url or path) for path, url in urls.items() if path != "/health"]
+    answers = [get(client, url or path) for path, url in urls.items() if path not in ("/live", "/health")]
     answers.append(client.post(f"{API}/simulation/run", json={}).json())
     for answer in answers:
         assert answer["data"] and leaves(answer["data"]) == set(answer["value_types"])
@@ -747,17 +753,61 @@ def test_simulator_selection_and_budget(client):
 
 def test_busy_simulator_and_later_recovery(client, monkeypatch):
     limit = client.app.state.simulations
-    held = [limit.acquire() for _ in range(2)]
+    assert limit.acquire()
     monkeypatch.setattr(type(limit), "acquire", lambda self, timeout=None: False)
     response = client.post(f"{API}/simulation/run", json={})
     assert response.status_code == 503 and response.headers["Retry-After"]
     monkeypatch.undo()
-    for _ in held:
-        limit.release()
+    limit.release()
     assert client.post(f"{API}/simulation/run", json={}).status_code == 200
 
 
+def test_simulations_per_minute_are_limited(settings, loaded):
+    url = f"{API}/simulation/run"
+    with TestClient(create_app(replace(settings, simulations_per_minute=2))) as client:
+        assert client.post(url, json={}).status_code == 200
+        assert client.post(url, json={"runs": 0}).status_code == 422  # Counted as well.
+        refused = client.post(url, json={}, headers={"X-Forwarded-For": "203.0.113.9"})
+        assert refused.status_code == 429 and refused.json()["error"]["code"] == "too_many_requests"
+        assert 1 <= int(refused.headers["Retry-After"]) <= 60
+        assert client.get(f"{API}/scenarios").status_code == 200
+
+
+def test_request_limit_by_address_and_time():
+    limit = RequestLimit(2)
+    for now in (0, 30):
+        limit.check("a", now)
+    with pytest.raises(TooMany) as refused:
+        limit.check("a", 50)
+    assert refused.value.wait == 10
+    limit.check("b", 50)
+    limit.check("a", 60)  # The first request is a minute old.
+    limit.check("c", 1_000)
+    assert set(limit._times) == {"c"}
+
+
 # Failures
+
+
+def test_api_loads_no_training_or_chart_libraries():
+    """The small image and its memory limit depend on this."""
+    heavy = ("torch", "sklearn", "scipy", "statsmodels", "lightgbm", "xgboost", "plotly", "alembic", "mlflow",
+             "prefect", "streamlit")
+    code = f"import sys, demandiq.api.app; print([name for name in {heavy} if name in sys.modules])"
+    found = subprocess.run([sys.executable, "-c", code], cwd=PROJECT_ROOT, capture_output=True, text=True, check=True)
+    assert found.stdout.strip() == "[]"
+
+
+def test_pipeline_loads_only_new_results(private, loaded, engine):
+    assert loaded_version(private)
+    assert pipeline.load_results(private) == "run"
+    version = loaded_version(private)
+    assert pipeline.load_results(private) == "skip" and loaded_version(private) == version
+    path = private.reports_dir / "instacart/baskets/pairs.csv"
+    pd.read_csv(path).iloc[:-1].to_csv(path, index=False)
+    assert pipeline.load_results(private) == "run" and loaded_version(private) != version
+    load.load_database(private)  # Somebody else loaded, so the record is no longer true.
+    assert pipeline.load_results(private) == "run"
 
 
 SECRETS = ("hunter2", "someone", "127.0.0.1", "SELECT", "psycopg", "sqlalchemy", "Traceback")
@@ -766,6 +816,7 @@ SECRETS = ("hunter2", "someone", "127.0.0.1", "SELECT", "psycopg", "sqlalchemy",
 def test_no_database_gives_503_without_details(settings, monkeypatch, capsys):
     away = replace(settings, database_url="postgresql+psycopg://someone:hunter2@127.0.0.1:1/x_test")
     with TestClient(create_app(away)) as client:
+        assert get(client, "/live") == {"status": "ok"}  # A restart would not help.
         for path in ("/health", "/products", "/overview", "/customers"):
             response = client.get(API + path)
             assert response.status_code == 503 and response.headers["Retry-After"]
