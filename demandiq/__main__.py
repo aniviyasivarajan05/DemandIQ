@@ -27,6 +27,7 @@ python -m demandiq inventory       forecast after the data, then reorder points,
 python -m demandiq recommend       recommend what to order, how much and why
 python -m demandiq simulate        compare the recommended policy with a simple one, day by day
 python -m demandiq scenarios       repeat the simulation with other demand, lead times and costs
+python -m demandiq load-database   copy the saved results to PostgreSQL for the API
 
 `quality`, `ingest` and the commands from `segment-customers` to `promotion-revenue` accept --dataset NAME to use another
 dataset than the configured one.
@@ -133,6 +134,7 @@ def main(argv: Sequence[str] = ()) -> int:
     commands.add_parser("recommend", help="recommend what to order, how much and why")
     commands.add_parser("simulate", help="compare the recommended order policy with a simple one")
     commands.add_parser("scenarios", help="simulate other demand, lead times, budgets and costs")
+    commands.add_parser("load-database", help="copy the saved results to PostgreSQL for the API")
     args = parser.parse_args(argv)
 
     configure_logging()
@@ -190,6 +192,15 @@ def main(argv: Sequence[str] = ()) -> int:
             return backtest(settings, simulate_policies)
         if args.command == "scenarios":
             return backtest(settings, run_scenarios)
+        if args.command == "load-database":
+            from demandiq.database.load import load_database
+
+            result = load_database(settings)
+            for table, rows in result["rows"].items():
+                print(f"{table:24}{rows:>10,}")
+            logger.info("Loaded %d rows in %.1f seconds. Database size: %.1f MB",
+                        sum(result["rows"].values()), result["seconds"], result["bytes"] / 1e6)
+            return 0
         settings.create_directories()
     except DemandIQError as exc:
         logger.error("%s", exc)

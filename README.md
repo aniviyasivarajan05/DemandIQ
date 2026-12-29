@@ -5,7 +5,8 @@ DemandIQ is a Python application for retail demand forecasting and inventory opt
 The project is in active development. Data validation, dataset ingestion, exploratory analysis,
 feature engineering, statistical and machine learning forecasting, rolling backtests and
 prediction intervals are available now, as are reorder points, safety stock, order recommendations
-and a stock simulation. An API and a dashboard are on the [roadmap](#roadmap).
+and a stock simulation. An [API](#database-and-api) serves the saved results from PostgreSQL. A dashboard is
+on the [roadmap](#roadmap).
 
 ## Features
 
@@ -54,6 +55,8 @@ and a stock simulation. An API and a dashboard are on the [roadmap](#roadmap).
   with conflicts between rules flagged, and a newsvendor calculation for single selling periods.
 - **Policy simulation:** day-by-day comparison with a simple policy on simulated demand and on real past
   sales, also at similar stock, and scenarios for demand, lead time, service level, budget and costs.
+- **API:** saved results from PostgreSQL over HTTP, with search, filters, paging and a limited simulator. Every
+  value states whether it is real, forecast, assumed or simulated.
 - **Data quality reports:** JSON for automation and plain text for review.
 - **Configuration:** settings from environment variables or a `.env` file.
 
@@ -75,16 +78,18 @@ source file -> dataset adapter -> validation -> typed sales data
 | `demandiq/forecasting/` | Statistical, machine learning and LSTM models and their pipelines |
 | `demandiq/evaluation/` | Forecast accuracy metrics, rolling backtests and interval coverage |
 | `demandiq/inventory/` | Stock files, product classes, inventory formulas, order rules, simulation and reports |
+| `demandiq/database/` | PostgreSQL tables, migrations and the loader |
+| `demandiq/api/` | HTTP endpoints and their request and response formats |
 | `demandiq/charts.py` | Charts and the HTML page used by the reports |
 | `demandiq/storage.py` | Reading and safely replacing pipeline files |
 | `demandiq/__main__.py` | Command line interface |
 | `tests/` | Automated tests and small sample files |
 
-The `api` and `dashboard` packages define the intended structure and contain no functionality yet.
+The `dashboard` package contains no functionality yet.
 
 ## Setup
 
-Requires Python 3.12. Commands are for Windows PowerShell.
+Requires Python 3.12, and PostgreSQL for the API. Commands are for Windows PowerShell.
 
 ```powershell
 git clone https://github.com/aniviyasivarajan05/DemandIQ.git
@@ -125,6 +130,9 @@ To change settings, copy `.env.example` to `.env` and edit it:
 | `DEMANDIQ_FIXED_COVER_WEEKS` | `4` | Weeks of recent sales that the simple policy fills up to |
 | `DEMANDIQ_SIMULATION_RUNS` | `100` | Number of simulated runs |
 | `DEMANDIQ_SIMULATION_DAYS` | `84` | Days per run |
+| `DEMANDIQ_DATABASE_URL` | none | PostgreSQL address for the API, such as `postgresql://user:password@localhost:5432/demandiq` |
+| `DEMANDIQ_TEST_DATABASE_URL` | none | A separate database for the tests, which delete its contents |
+| `DEMANDIQ_CORS_ORIGINS` | `http://localhost:8501` | Websites that may call the API from a browser |
 | `DEMANDIQ_STOCK_PATH` | `raw/inventory/stock_<store>.csv` in the data directory | Current stock |
 
 ## Usage
@@ -938,6 +946,88 @@ limited by empty shelves. The budget choice looks one review ahead and does not 
 forecast model was chosen with the same backtest windows that are replayed, which may favour the proposed policy.
 Each report comes from one set of assumptions; other costs can change the ranking.
 
+### Database and API
+
+Create an empty PostgreSQL database, set `DEMANDIQ_DATABASE_URL` in `.env`, then load the saved results and start
+the API:
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq load-database
+.\.venv\Scripts\python.exe -m uvicorn demandiq.api.app:create_app --factory --port 8000
+```
+
+The documentation, where every endpoint can be tried, is at <http://127.0.0.1:8000/docs>.
+
+**Loading.** `load-database` creates or updates the tables, then replaces their contents with the results of the
+commands above. It needs `explore`, `backtest-lstm`, `evaluate-holdout`, `inventory`, `recommend`, `simulate`,
+`scenarios` and `elasticity` for M5, `promotions`, `promotion-revenue`, `segment-customers`, `retention` and
+`baskets` for the other datasets, and names the command if something is missing. Everything happens in one
+transaction: row counts and totals are compared with the source files, and any difference undoes the load. It can
+be repeated at any time.
+
+For store CA_1 it stores 775,971 rows in 101 MB and takes about 10 seconds. To stay small, the database has daily
+totals by department for the whole period, but daily sales of single products for the last 180 days only. Raw
+rows and single customers are not stored.
+
+**Endpoints**, all below `/api/v1`:
+
+| Endpoint | Content |
+| --- | --- |
+| `GET /health` | Whether the API and its database work |
+| `GET /datasets`, `/datasets/{name}` | The datasets and the analyses each one allows |
+| `GET /overview` | Key figures of the store |
+| `GET /products`, `/products/{product_id}`, `/products/{product_id}/sales` | Products and their daily sales |
+| `GET /sales` | Sales by day, week or month and by store, category or department |
+| `GET /forecasts`, `/forecasts/totals`, `/forecasts/{product_id}` | Forecasts, with quantiles for each product |
+| `GET /models/comparison`, `/models/final-test` | Backtests of all models, and the final evaluation |
+| `GET /inventory`, `/inventory/summary` | Stock figures by product, classes and assumptions |
+| `GET /recommendations` | What to order, how much and why |
+| `GET /simulation`, `/scenarios` | Saved policy comparison and scenarios |
+| `POST /simulation/run` | A new simulation of some products with other assumptions |
+| `GET /prices/departments`, `/prices/products`, `/prices/what-if` | Elasticities, and sales associated with another price |
+| `GET /promotions` | Sales with and without promotions |
+| `GET /customers` | Customer segments, clusters and retention |
+| `GET /baskets` | Products bought together |
+
+Lists of products and pairs have `page` and `page_size` (up to 200), filters and `sort`.
+
+**Kinds of values.** Each response has `data`, `notes` with the limits of the values, and `value_types` with the
+kind of every field:
+
+| Kind | Meaning |
+| --- | --- |
+| `real` | Recorded in a dataset, or calculated from recorded values only, including estimates such as elasticities |
+| `forecast` | Made by a forecasting model, or measures how well one did |
+| `assumed` | A cost, lead time, rule or target that no dataset records, or a result that needs one |
+| `simulated` | Made up, or calculated from made-up stock or demand |
+
+A value calculated from several kinds has the last of them in this table. With the stock file of `sample-stock`,
+stock levels and everything calculated from them are `simulated`.
+
+**Simulator.** `POST /simulation/run` runs both order policies with the saved assumptions and with the given ones:
+
+| Input | Limits |
+| --- | --- |
+| `product_ids`, or `category` or `department` with `product_limit` | Up to 50 products; by default the 20 with the most revenue |
+| `lead_time_days` | 1 to 21, and with the review period no longer than the forecast |
+| `service_level` | 0.5 to 0.99 |
+| `demand_change` | -0.5 to 1, not foreseen by the policies |
+| `holding_rate` | 0.01 to 1 |
+| `order_budget` | 0 to 1,000,000 per review, for the selected products |
+| `runs`, `days` | 10 to 100 (default 30), 28 to 84 (default 56) |
+
+It uses the code of `scenarios` and gives the same figures for the same products, runs and days. The largest request
+takes under a second on a laptop. At most two run at a time.
+
+**Errors** have the form `{"error": {"code", "message", "problems"}}`: 404 for something that does not exist, 422
+for invalid input, and 503 when the database or its data is not available. They contain no internal details. The
+API only reads the database, except for the lock that keeps it from reading during a load. It has no user
+accounts, so do not put data in the database that may not be public.
+
+**Migrations.** After a change to `demandiq/database/models.py`, create a revision with
+`.\.venv\Scripts\python.exe -m alembic revision --autogenerate -m "describe the change"` and review it.
+`load-database` applies it.
+
 ### Input format
 
 | Column | Required | Values |
@@ -956,6 +1046,10 @@ Each report comes from one set of assumptions; other costs can change the rankin
 .\.venv\Scripts\python.exe -m pytest
 ```
 
+The tests of the database and the API need `DEMANDIQ_TEST_DATABASE_URL` and are skipped without it. They delete
+the contents of that database, and refuse to run if its name does not contain "test". No test can reach the
+database in `DEMANDIQ_DATABASE_URL`.
+
 ## Roadmap
 
-- API, interactive dashboard and container deployment
+- Interactive dashboard and container deployment

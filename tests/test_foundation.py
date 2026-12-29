@@ -1,5 +1,6 @@
 import importlib
 import logging
+from dataclasses import replace
 
 import pytest
 
@@ -13,7 +14,7 @@ from demandiq.logging_config import configure_logging
     "name",
     [
         "ingestion", "validation", "features", "forecasting", "evaluation",
-        "inventory", "analytics", "api", "dashboard",
+        "inventory", "analytics", "database", "api", "dashboard",
     ],
 )
 def test_module_imports(name):
@@ -49,7 +50,9 @@ def test_relative_data_dir_uses_project_root(tmp_path, monkeypatch):
 def test_env_example_is_valid():
     path = PROJECT_ROOT / ".env.example"
     assert path.is_file()
-    assert load_settings(path) == load_settings(PROJECT_ROOT / "missing.env")
+    # Only the addresses of the databases have no default.
+    assert replace(load_settings(path), test_database_url=None) == replace(
+        load_settings(PROJECT_ROOT / "missing.env"), test_database_url=None)
 
 
 def test_invalid_log_level_gives_useful_error(tmp_path, monkeypatch):

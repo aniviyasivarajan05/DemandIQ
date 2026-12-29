@@ -1,1 +1,1 @@
-"""HTTP API over the DemandIQ backend."""
+"""The HTTP API that serves the saved results."""

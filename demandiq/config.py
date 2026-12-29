@@ -1,7 +1,7 @@
 """Application settings, read from environment variables and an optional .env file."""
 
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from math import isfinite
 from pathlib import Path
 
@@ -64,6 +64,10 @@ class Settings:
     stock_path: Path | None  # None means the default file of each store.
     simulation_runs: int
     simulation_days: int
+    # Left out of the text form of the settings, because they contain passwords.
+    database_url: str | None = field(default=None, repr=False)
+    test_database_url: str | None = field(default=None, repr=False)
+    cors_origins: tuple[str, ...] = ()
 
     @property
     def m5_dir(self) -> Path:
@@ -166,7 +170,34 @@ def load_settings(env_file: Path = PROJECT_ROOT / ".env") -> Settings:
         stock_path=(PROJECT_ROOT / stock_path).resolve() if stock_path else None,
         simulation_runs=_whole(values, "DEMANDIQ_SIMULATION_RUNS", 100, 2, 1_000),
         simulation_days=_whole(values, "DEMANDIQ_SIMULATION_DAYS", 84, 1, 364),
+        database_url=_database_url(values, "DEMANDIQ_DATABASE_URL"),
+        test_database_url=_database_url(values, "DEMANDIQ_TEST_DATABASE_URL"),
+        cors_origins=_origins(values),
     )
+
+
+def _database_url(values: dict, name: str) -> str | None:
+    """Name the driver in a PostgreSQL address. Errors never repeat the address itself."""
+    url = (values.get(name) or "").strip()
+    if not url:
+        return None
+    scheme, separator, rest = url.partition("://")
+    if not separator or not rest or scheme not in ("postgres", "postgresql", "postgresql+psycopg"):
+        raise ConfigurationError(
+            f"{name} must look like postgresql://user:password@host:5432/database")
+    return f"postgresql+psycopg://{rest}"
+
+
+def _origins(values: dict) -> tuple[str, ...]:
+    text = values.get("DEMANDIQ_CORS_ORIGINS")
+    text = "http://localhost:8501" if text is None else text
+    origins = tuple(part.strip().rstrip("/") for part in text.split(",") if part.strip())
+    for origin in origins:
+        if not origin.startswith(("http://", "https://")) or "*" in origin:
+            raise ConfigurationError(
+                "DEMANDIQ_CORS_ORIGINS must list full addresses such as https://example.com, "
+                f"without wildcards; got {origin!r}")
+    return origins
 
 
 def _whole(values: dict, name: str, fallback: int, low: int, high: int) -> int:

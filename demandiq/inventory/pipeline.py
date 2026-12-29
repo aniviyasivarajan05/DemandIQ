@@ -11,7 +11,6 @@ from demandiq.analytics.output import save_analysis
 from demandiq.charts import bar_chart, heatmap, multi_line_chart
 from demandiq.config import Assumptions, Settings
 from demandiq.errors import ConfigurationError, ReconciliationError
-from demandiq.forecasting.future import forecast_future
 from demandiq.forecasting.pipeline import VOLUME_GROUPS
 from demandiq.forecasting.quantiles import LEVELS, NAMES, RECENT_DAYS
 from demandiq.inventory import classes
@@ -82,6 +81,9 @@ def prepare(settings: Settings, store: str) -> dict:
     `products` is the calculated table and `inputs` the one it was calculated from, so that a
     scenario can calculate it again with other assumptions.
     """
+    # Imported here because loading PyTorch takes seconds that the calculations do not need.
+    from demandiq.forecasting.future import forecast_future
+
     # Everything that a user may have to fix is checked before a model is trained.
     check_period(settings)
     assumptions = settings.assumptions

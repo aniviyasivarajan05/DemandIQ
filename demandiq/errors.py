@@ -23,3 +23,7 @@ class UnsupportedAnalysisError(DemandIQError):
 
 class ReconciliationError(DatasetError):
     """Processed data does not match the raw files it came from."""
+
+
+class DatabaseError(DemandIQError):
+    """The database cannot be reached, or refused an operation."""
