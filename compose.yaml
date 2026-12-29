@@ -46,7 +46,8 @@ services:
       api: {condition: service_healthy}
     mem_limit: 512m
     read_only: true
-    tmpfs: ["/tmp", "/home/app"]
+    # Without an owner, the home would belong to root, and Streamlit stops if it may not look into it.
+    tmpfs: ["/tmp", "/home/app:uid=10001,gid=10001,mode=0700"]
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
