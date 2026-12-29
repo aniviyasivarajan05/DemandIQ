@@ -64,6 +64,10 @@ def bar_chart(table, label: str, value: str, number: str, horizontal: bool = Fal
     hidden = {"showticklabels": False, "showgrid": False, "zeroline": True, "zerolinecolor": GRID}
     if horizontal:
         figure.update_xaxes(**hidden)
+        if values.min() < 0:
+            # Room for the value beyond the longest bar on the left.
+            room = 0.12 * (max(values.max(), 0) - values.min())
+            figure.update_xaxes(range=[values.min() - room, max(values.max(), 0) + room])
         figure.update_yaxes(autorange="reversed", type="category", ticksuffix="  ")
         return style_chart(figure, 80 + 26 * max(len(table), 3))
     figure.update_yaxes(**hidden)
@@ -80,6 +84,33 @@ def line_chart(table, x: str, y: str) -> go.Figure:
     figure.update_yaxes(rangemode="tozero", tickformat=",", gridcolor=GRID, zerolinecolor=GRID)
     figure.update_xaxes(showgrid=False)
     return style_chart(figure, 300)
+
+
+def curve_chart(
+    table: pd.DataFrame, x: str, y: str, series: str, label: str, colors: dict[str, str],
+    x_number: str, y_number: str, x_title: str,
+) -> go.Figure:
+    """One line per series over a measured x. Points too close to a named one are named on hover."""
+    figure = go.Figure()
+    space = 0.09 * (table[x].max() - table[x].min())
+    for name, color in colors.items():
+        rows = table[table[series] == name].sort_values(x)
+        names, last = [], None
+        for place, text in zip(rows[x], rows[label]):
+            shown = last is None or place - last >= space
+            names.append(text if shown else "")
+            last = place if shown else last
+        figure.add_trace(go.Scatter(
+            x=rows[x], y=rows[y], name=name, mode="lines+markers+text", text=names,
+            customdata=rows[label], textposition="bottom center" if figure.data else "top center", textfont={"color": INK, "size": 11},
+            line={"color": color, "width": 2},
+            marker={"size": 9, "line": {"color": "#fff", "width": 2}}, cliponaxis=False,
+            hovertemplate="%{customdata}: %{y:" + y_number + "}, %{x:" + x_number + "}<extra></extra>"))
+    style_chart(figure, 420)
+    figure.update_yaxes(tickformat=y_number, gridcolor=GRID, zeroline=False)
+    figure.update_xaxes(tickformat=x_number, showgrid=False, title=x_title)
+    return figure.update_layout(
+        showlegend=True, legend={"orientation": "h", "y": 1.12, "x": 0}, margin_r=80)
 
 
 def interval_chart(

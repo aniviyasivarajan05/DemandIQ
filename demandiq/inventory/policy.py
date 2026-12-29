@@ -72,6 +72,23 @@ class Demand:
         # Without a stock level there is no risk to state.
         return np.where(np.isnan(stock), np.nan, risk)
 
+    def shortage(self, days: int, stock: np.ndarray) -> np.ndarray:
+        """Expected units of demand over `days` days that `stock` cannot meet.
+
+        The last axis of `stock` is the product; it may have more axes before it.
+        """
+        self.check(days)
+        stock = np.asarray(stock, dtype="float64")
+        missing = np.zeros(stock.shape)
+        if days == 0:
+            return missing
+        for rows, forecast, size, errors in self._groups(days):
+            needed = (stock[..., rows] - forecast) / size
+            first = np.searchsorted(errors, needed, side="right")
+            above = np.append(np.cumsum(errors[::-1])[::-1], 0.0)[first]
+            missing[..., rows] = size * (above - needed * (len(errors) - first)) / len(errors)
+        return np.where(np.isnan(stock), np.nan, np.maximum(missing, 0))
+
     def check(self, days: int) -> None:
         if not 0 <= days <= self.horizon:
             raise DataValidationError(

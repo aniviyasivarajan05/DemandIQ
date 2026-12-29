@@ -24,6 +24,9 @@ python -m demandiq promotions      relate Favorita unit sales to the number of p
 python -m demandiq promotion-revenue compare Rossmann revenue on days with and without promotions
 python -m demandiq sample-stock    write a simulated stock file for trying out `inventory`
 python -m demandiq inventory       forecast after the data, then reorder points, safety stock and risks
+python -m demandiq recommend       recommend what to order, how much and why
+python -m demandiq simulate        compare the recommended policy with a simple one, day by day
+python -m demandiq scenarios       repeat the simulation with other demand, lead times and costs
 
 `quality`, `ingest` and the commands from `segment-customers` to `promotion-revenue` accept --dataset NAME to use another
 dataset than the configured one.
@@ -52,6 +55,7 @@ from demandiq.ingestion.m5_pipeline import ingest_store
 from demandiq.ingestion.pipeline import ingest_dataset
 from demandiq.ingestion.registry import DATASETS, get_adapters
 from demandiq.inventory.pipeline import analyze_inventory, write_samples
+from demandiq.inventory.planning import recommend_orders, run_scenarios, simulate_policies
 from demandiq.logging_config import configure_logging
 
 logger = logging.getLogger("demandiq")
@@ -60,6 +64,7 @@ logger = logging.getLogger("demandiq")
 DEMAND_COMMANDS = (
     "explore", "build-features", "forecast", "train-models", "backtest", "backtest-weekly",
     "forecast-quantiles", "backtest-lstm", "evaluate-holdout", "sample-stock", "inventory",
+    "recommend", "simulate", "scenarios",
 )
 # Command: the analysis it performs, the dataset it is written for, the function and the help text.
 MARKET_COMMANDS = {
@@ -125,6 +130,9 @@ def main(argv: Sequence[str] = ()) -> int:
     commands.add_parser("sample-stock", help="write a simulated stock file, not real stock")
     commands.add_parser(
         "inventory", help="calculate reorder points, safety stock, order quantities and stock risks")
+    commands.add_parser("recommend", help="recommend what to order, how much and why")
+    commands.add_parser("simulate", help="compare the recommended order policy with a simple one")
+    commands.add_parser("scenarios", help="simulate other demand, lead times, budgets and costs")
     args = parser.parse_args(argv)
 
     configure_logging()
@@ -176,6 +184,12 @@ def main(argv: Sequence[str] = ()) -> int:
             return 0
         if args.command == "inventory":
             return backtest(settings, analyze_inventory)
+        if args.command == "recommend":
+            return backtest(settings, recommend_orders)
+        if args.command == "simulate":
+            return backtest(settings, simulate_policies)
+        if args.command == "scenarios":
+            return backtest(settings, run_scenarios)
         settings.create_directories()
     except DemandIQError as exc:
         logger.error("%s", exc)

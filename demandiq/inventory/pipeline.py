@@ -76,8 +76,12 @@ def write_samples(settings: Settings) -> list[Path]:
     return list(parts)
 
 
-def analyze_inventory(settings: Settings, store: str) -> tuple[Path, str]:
-    """Calculate and save the inventory figures; return their directory and a text summary."""
+def prepare(settings: Settings, store: str) -> dict:
+    """Load stock, sales and forecast, and calculate the figures of every product.
+
+    `products` is the calculated table and `inputs` the one it was calculated from, so that a
+    scenario can calculate it again with other assumptions.
+    """
     # Everything that a user may have to fix is checked before a model is trained.
     check_period(settings)
     assumptions = settings.assumptions
@@ -92,10 +96,19 @@ def analyze_inventory(settings: Settings, store: str) -> tuple[Path, str]:
     groups = forecast["total_quantiles"].drop_duplicates("product_id").set_index("product_id")
     products = groups[["category", "volume"]].join(current[["department", "price"]])
     products = products.join(classify(sales, last_date)).join(daily_deviation(sales, last_date))
-    products = calculate(products.loc[demand.products], demand, stock, assumptions)
-    coverage = compare_coverage(forecast, sales, assumptions)
+    inputs = products.loc[demand.products]
+    return {
+        "products": calculate(inputs, demand, stock, assumptions), "inputs": inputs, "stock": stock,
+        "demand": demand, "forecast": forecast, "sales": sales, "source": source}
+
+
+def analyze_inventory(settings: Settings, store: str) -> tuple[Path, str]:
+    """Calculate and save the inventory figures; return their directory and a text summary."""
+    data, assumptions = prepare(settings, store), settings.assumptions
+    coverage = compare_coverage(data["forecast"], data["sales"], assumptions)
     return write_inventory(
-        settings, store, assumptions, forecast["record"], source, products, coverage)
+        settings, store, assumptions, data["forecast"]["record"], data["source"], data["products"],
+        coverage)
 
 
 def daily_deviation(sales: pd.DataFrame, last_date: pd.Timestamp) -> pd.Series:
@@ -209,6 +222,14 @@ def assumption_table(assumptions: Assumptions) -> pd.DataFrame:
          "per order of one product, in the currency of the prices"),
         ("Holding rate", assumptions.holding_rate, "per year, as a share of unit cost"),
         ("Unit cost", assumptions.unit_cost_share, "share of the current price"),
+        ("Pack size", assumptions.pack_size, "units; orders are whole packs"),
+        ("Minimum order", assumptions.minimum_order, "units per order of one product"),
+        ("Cover limit", assumptions.cover_limit_days, "days of demand that stock may reach by an order"),
+        ("Cover limit, food", assumptions.cover_limit_days_food, "the same, for food"),
+        ("Order budget", assumptions.order_budget, "for all orders of one review; empty means no limit"),
+        ("Salvage value", assumptions.salvage_share, "of an unsold unit, as a share of unit cost"),
+        ("Selling period", assumptions.selling_period_days, "days, for the single-period calculation"),
+        ("Fixed cover", assumptions.fixed_cover_weeks, "weeks of recent sales, for the simple policy"),
     ], columns=["assumption", "value", "meaning"]).assign(source="assumed, not in the M5 data")
 
 

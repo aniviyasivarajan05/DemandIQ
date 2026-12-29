@@ -34,6 +34,14 @@ class Assumptions:
     ordering_cost: float = 5.0  # Per order of one product, in the currency of the prices.
     holding_rate: float = 0.25  # Per year, as a share of unit cost.
     unit_cost_share: float = 0.7  # Unit cost as a share of price.
+    pack_size: int = 6  # Orders are whole packs.
+    minimum_order: int = 6  # Units.
+    cover_limit_days: int = 84  # An order may not raise stock above this many days of demand.
+    cover_limit_days_food: int = 42
+    order_budget: float | None = None  # For all orders of one review. None means no limit.
+    salvage_share: float = 0.5  # What an unsold unit is worth, as a share of unit cost.
+    selling_period_days: int = 7  # Of the single-period calculation.
+    fixed_cover_weeks: float = 4.0  # Of the simple policy that the simulation compares with.
 
     @property
     def protection_days(self) -> int:
@@ -54,6 +62,8 @@ class Settings:
     fallback_model: str
     assumptions: Assumptions
     stock_path: Path | None  # None means the default file of each store.
+    simulation_runs: int
+    simulation_days: int
 
     @property
     def m5_dir(self) -> Path:
@@ -154,7 +164,16 @@ def load_settings(env_file: Path = PROJECT_ROOT / ".env") -> Settings:
         fallback_model=fallback_model,
         assumptions=_assumptions(values),
         stock_path=(PROJECT_ROOT / stock_path).resolve() if stock_path else None,
+        simulation_runs=_whole(values, "DEMANDIQ_SIMULATION_RUNS", 100, 2, 1_000),
+        simulation_days=_whole(values, "DEMANDIQ_SIMULATION_DAYS", 84, 1, 364),
     )
+
+
+def _whole(values: dict, name: str, fallback: int, low: int, high: int) -> int:
+    text = (values.get(name) or str(fallback)).strip()
+    if not text.isdecimal() or not low <= int(text) <= high:
+        raise ConfigurationError(f"{name} must be a whole number from {low} to {high}; got {text!r}")
+    return int(text)
 
 
 def _assumptions(values: dict) -> Assumptions:
@@ -192,6 +211,23 @@ def _assumptions(values: dict) -> Assumptions:
         unit_cost_share=number(
             "DEMANDIQ_UNIT_COST_SHARE", default.unit_cost_share, "a number above 0 and up to 1",
             lambda value: 0 < value <= 1),
+        pack_size=_whole(values, "DEMANDIQ_PACK_SIZE", default.pack_size, 1, 10_000),
+        minimum_order=_whole(values, "DEMANDIQ_MINIMUM_ORDER", default.minimum_order, 1, 100_000),
+        cover_limit_days=_whole(
+            values, "DEMANDIQ_COVER_LIMIT_DAYS", default.cover_limit_days, 1, 3_650),
+        cover_limit_days_food=_whole(
+            values, "DEMANDIQ_COVER_LIMIT_DAYS_FOOD", default.cover_limit_days_food, 1, 3_650),
+        order_budget=number(
+            "DEMANDIQ_ORDER_BUDGET", 0, "a number, 0 or more, or blank for no limit",
+            lambda value: value >= 0) if (values.get("DEMANDIQ_ORDER_BUDGET") or "").strip() else None,
+        salvage_share=number(
+            "DEMANDIQ_SALVAGE_SHARE", default.salvage_share, "a number from 0 to below 1",
+            lambda value: 0 <= value < 1),
+        selling_period_days=_whole(
+            values, "DEMANDIQ_SELLING_PERIOD_DAYS", default.selling_period_days, 1, MAX_HORIZON),
+        fixed_cover_weeks=number(
+            "DEMANDIQ_FIXED_COVER_WEEKS", default.fixed_cover_weeks, "a number above 0",
+            lambda value: value > 0),
     )
     if assumptions.protection_days < 1:
         raise ConfigurationError(
