@@ -30,8 +30,9 @@ LOGO = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 176 36" width="1
 
 CSS = f"""<style>
 .stApp {{ background: {PAGE}; }}
-.stMainBlockContainer {{ max-width: 1500px; padding: 1.5rem 2.5rem 3rem; }}
-.stAppHeader {{ background: transparent; }}
+/* Pages start below the toolbar of Streamlit, which is 3.75rem high and stays in place when scrolling. */
+.stMainBlockContainer {{ max-width: 1500px; padding: 4.25rem 2.5rem 3rem; }}
+.stAppHeader {{ background: {PAGE}; }}
 [class*="st-key-card_"] {{ background: {CARD}; border-radius: 1.1rem; padding: 1rem 1.1rem;
   box-shadow: 0 1px 2px rgba(28, 37, 38, .05), 0 6px 20px rgba(28, 37, 38, .04); }}
 [data-testid="stCaptionContainer"] {{ color: {MUTED}; opacity: 1; }}
@@ -53,8 +54,7 @@ CSS = f"""<style>
 [data-testid="stSidebarNavLink"][aria-current="page"] {{ background: {INK}; }}
 [data-testid="stSidebarNavLink"][aria-current="page"] * {{ color: {CARD}; }}
 @media (max-width: 640px) {{
-  .stMainBlockContainer {{ padding: 4rem .9rem 2rem; }}
-  .stAppHeader {{ background: {PAGE}; }}
+  .stMainBlockContainer {{ padding: 4.25rem .9rem 2rem; }}
   [class*="st-key-card_"] {{ padding: 1rem; }} .dq-hero b {{ font-size: 2.5rem; }}
   /* Room for the buttons that Streamlit always shows above a table on a touch screen. */
   [data-testid="stDataFrame"] {{ margin-top: 2.4rem; }}

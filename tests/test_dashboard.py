@@ -1,6 +1,7 @@
 """The dashboard, with the real API on the test database behind it."""
 
 import io
+import re
 import subprocess
 import sys
 import tomllib
@@ -161,6 +162,13 @@ def test_errors_are_never_called_accuracy(connected, name):
     assert "accura" not in shown.lower().replace("m5 forecasting - accuracy", "")
     if name in ("overview", "models"):
         assert "lower is better" in shown
+
+
+def test_pages_start_below_the_toolbar():
+    """The toolbar of Streamlit is 3.75rem high. Hosting adds buttons to it, which must not cover the page."""
+    tops = [float(top) for top in re.findall(r"\.stMainBlockContainer {[^}]*padding: ([\d.]+)rem", ui.CSS)]
+    assert len(tops) == 2 and min(tops) > 3.75
+    assert re.findall(r"\.stAppHeader {([^}]*)}", ui.CSS) == [f" background: {ui.PAGE}; "]
 
 
 def test_figure_has_at_most_two_lines():
