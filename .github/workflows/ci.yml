@@ -105,16 +105,22 @@ jobs:
           tags: demandiq-dashboard
           cache-from: type=gha,scope=dashboard
           cache-to: type=gha,scope=dashboard,mode=max
+      # Before the long installation below, so that a container that does not start is known early.
+      - name: Start PostgreSQL, the API and the dashboard
+        shell: bash  # Fails if any command of a pipe fails.
+        run: docker compose -p demandiq-test up --detach --no-build --wait --wait-timeout 180 2>&1 | tee start.log
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: pip install -r requirements-dev.txt
-      - name: Start PostgreSQL, the API and the dashboard
-        run: docker compose -p demandiq-test up --detach --no-build --wait --wait-timeout 180
       - name: Load synthetic data and test the containers
-        run: python -m pytest docker/test_compose.py -ra
+        shell: bash
+        run: python -m pytest docker/test_compose.py -ra 2>&1 | tee test.log
+      - name: Explain the failure
+        if: failure()
+        run: bash docker/explain_failure.sh start.log test.log
       - name: Image sizes and memory
         if: always()
         run: |
