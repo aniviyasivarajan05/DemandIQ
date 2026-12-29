@@ -1,0 +1,52 @@
+[browser]
+gatherUsageStats = false
+
+[client]
+# Errors are explained by the dashboard. Details go to the log only.
+showErrorDetails = "none"
+toolbarMode = "minimal"
+
+[theme]
+base = "light"
+primaryColor = "#0F766E"
+# White for cards and tables. The page around them gets #F6F3EC in demandiq/dashboard/ui.py,
+# because Streamlit draws tables in the background colour.
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F6F3EC"
+textColor = "#1C2526"
+linkColor = "#0F766E"
+borderColor = "#DAD5C8"
+dataframeBorderColor = "#E8E4DA"
+dataframeHeaderBackgroundColor = "#F6F3EC"
+showWidgetBorder = true
+baseRadius = "0.75rem"
+buttonRadius = "full"
+headingFontSizes = ["1.75rem", "1.35rem", "1.2rem", "1.1rem"]
+headingFontWeights = [700, 650, 650, 650]
+metricValueFontSize = "2rem"
+metricValueFontWeight = 700
+chartCategoricalColors = ["#0F766E", "#99D5CC"]
+chartSequentialColors = ["#F3FAF8", "#DDF1EE", "#BCE3DD", "#99D5CC", "#74BFB5", "#4FA79D", "#2F8F86", "#0F766E", "#0B5C56", "#084540"]
+# Red is only for stockouts and errors, amber only for overstock and caution.
+redColor = "#C0362C"
+redBackgroundColor = "#FBE9E7"
+redTextColor = "#9B2A22"
+orangeColor = "#B45309"
+orangeBackgroundColor = "#FDF0DA"
+orangeTextColor = "#8A4207"
+yellowColor = "#B45309"
+yellowBackgroundColor = "#FDF0DA"
+yellowTextColor = "#8A4207"
+blueColor = "#0F766E"
+blueBackgroundColor = "#DDF1EE"
+blueTextColor = "#0B5C56"
+greenColor = "#0F766E"
+greenBackgroundColor = "#DDF1EE"
+greenTextColor = "#0B5C56"
+grayColor = "#5B6667"
+grayBackgroundColor = "#ECEAE3"
+grayTextColor = "#4A5455"
+
+[theme.sidebar]
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F6F3EC"

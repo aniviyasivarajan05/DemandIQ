@@ -2,6 +2,10 @@
 .env
 .venv/
 
+# Dashboard
+.streamlit/secrets.toml
+/screenshots/
+
 # Data
 /data/
 

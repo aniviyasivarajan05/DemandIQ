@@ -4,6 +4,7 @@ import os
 from dataclasses import dataclass, field, replace
 from math import isfinite
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
 
@@ -68,6 +69,7 @@ class Settings:
     database_url: str | None = field(default=None, repr=False)
     test_database_url: str | None = field(default=None, repr=False)
     cors_origins: tuple[str, ...] = ()
+    api_url: str = "http://127.0.0.1:8000"
 
     @property
     def m5_dir(self) -> Path:
@@ -173,7 +175,22 @@ def load_settings(env_file: Path = PROJECT_ROOT / ".env") -> Settings:
         database_url=_database_url(values, "DEMANDIQ_DATABASE_URL"),
         test_database_url=_database_url(values, "DEMANDIQ_TEST_DATABASE_URL"),
         cors_origins=_origins(values),
+        api_url=_api_url(values),
     )
+
+
+def _api_url(values: dict) -> str:
+    """The address at which the dashboard finds the API, without a slash at the end."""
+    url = (values.get("DEMANDIQ_API_URL") or "http://127.0.0.1:8000").strip().rstrip("/")
+    try:
+        parts = urlsplit(url)
+        valid = parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
+        valid = valid and not (parts.username or parts.password or parts.query or parts.fragment)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ConfigurationError("DEMANDIQ_API_URL must look like http://127.0.0.1:8000")
+    return url
 
 
 def _database_url(values: dict, name: str) -> str | None:

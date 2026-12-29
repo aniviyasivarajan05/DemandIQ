@@ -5,8 +5,8 @@ DemandIQ is a Python application for retail demand forecasting and inventory opt
 The project is in active development. Data validation, dataset ingestion, exploratory analysis,
 feature engineering, statistical and machine learning forecasting, rolling backtests and
 prediction intervals are available now, as are reorder points, safety stock, order recommendations
-and a stock simulation. An [API](#database-and-api) serves the saved results from PostgreSQL. A dashboard is
-on the [roadmap](#roadmap).
+and a stock simulation. An [API](#database-and-api) serves the saved results from PostgreSQL, and a
+[dashboard](#dashboard) shows them.
 
 ## Features
 
@@ -57,6 +57,8 @@ on the [roadmap](#roadmap).
   sales, also at similar stock, and scenarios for demand, lead time, service level, budget and costs.
 - **API:** saved results from PostgreSQL over HTTP, with search, filters, paging and a limited simulator. Every
   value states whether it is real, forecast, assumed or simulated.
+- **Dashboard:** eleven pages on demand, forecasts, stock, orders, prices, promotions, customers and baskets,
+  with filters, a price what-if, a stock simulator and CSV downloads.
 - **Data quality reports:** JSON for automation and plain text for review.
 - **Configuration:** settings from environment variables or a `.env` file.
 
@@ -80,12 +82,12 @@ source file -> dataset adapter -> validation -> typed sales data
 | `demandiq/inventory/` | Stock files, product classes, inventory formulas, order rules, simulation and reports |
 | `demandiq/database/` | PostgreSQL tables, migrations and the loader |
 | `demandiq/api/` | HTTP endpoints and their request and response formats |
+| `demandiq/dashboard/` | Dashboard: API client, shared styles and charts, and one file for each page |
+| `streamlit_app.py`, `.streamlit/` | Start file and theme of the dashboard |
 | `demandiq/charts.py` | Charts and the HTML page used by the reports |
 | `demandiq/storage.py` | Reading and safely replacing pipeline files |
 | `demandiq/__main__.py` | Command line interface |
 | `tests/` | Automated tests and small sample files |
-
-The `dashboard` package contains no functionality yet.
 
 ## Setup
 
@@ -133,6 +135,7 @@ To change settings, copy `.env.example` to `.env` and edit it:
 | `DEMANDIQ_DATABASE_URL` | none | PostgreSQL address for the API, such as `postgresql://user:password@localhost:5432/demandiq` |
 | `DEMANDIQ_TEST_DATABASE_URL` | none | A separate database for the tests, which delete its contents |
 | `DEMANDIQ_CORS_ORIGINS` | `http://localhost:8501` | Websites that may call the API from a browser |
+| `DEMANDIQ_API_URL` | `http://127.0.0.1:8000` | Where the dashboard finds the API |
 | `DEMANDIQ_STOCK_PATH` | `raw/inventory/stock_<store>.csv` in the data directory | Current stock |
 
 ## Usage
@@ -1028,6 +1031,42 @@ accounts, so do not put data in the database that may not be public.
 `.\.venv\Scripts\python.exe -m alembic revision --autogenerate -m "describe the change"` and review it.
 `load-database` applies it.
 
+### Dashboard
+
+Start the API as described above, then in a second window:
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run streamlit_app.py
+```
+
+It opens at <http://localhost:8501>. For an API at another address, set `DEMANDIQ_API_URL`. On Windows, prefer
+`127.0.0.1` to `localhost`, which can add two seconds to each new connection.
+
+| Group | Page | Content |
+| --- | --- | --- |
+| | Overview | Forecast demand, forecast improvement, stockouts, overstock, top orders, sales by category and weekday |
+| Forecasting | Product Forecasts | Search and filters, past sales, forecast and prediction ranges of each product |
+| | Model Comparison | Backtest and final test of all models, and whether the prediction ranges hold |
+| Inventory | Stock Status | Stock against the order rules, ABC-XYZ classes and assumptions, with CSV download |
+| | Recommendations | What to order and why, with filters and CSV download |
+| | Simulator | Both order policies with other lead times, service levels, demand, holding rates and budgets |
+| Market | Pricing | Price sensitivity, and a what-if for the products whose data allows one |
+| | Promotions | Sales with and without promotions |
+| | Customers | Segments, clusters and returning customers |
+| | Baskets | Products bought together |
+| Data | Datasets | Sources, limits and assumptions |
+
+- All values come from the API. The dashboard reads no files and has no access to the database.
+- Tags beside the titles say whether values are real, forecast, assumed or simulated, as stated by the API. For
+  tables, the line below names the kind of each column. The notes of the API are at the end of each page.
+- **The data is historical.** M5 ends in May 2016, and each page states the period of its data.
+- The chart of the whole store has no prediction range, because ranges of single products cannot be added up. The
+  Overview shows a range for one product instead.
+- Answers are kept for 10 minutes. "Reload data" in the menu asks the API again, for example after a load.
+- If the API does not answer, the page says so and offers to try again.
+
+The theme is in `.streamlit/config.toml`; styles, cards, tables and charts are in `demandiq/dashboard/ui.py`.
+
 ### Input format
 
 | Column | Required | Values |
@@ -1046,10 +1085,10 @@ accounts, so do not put data in the database that may not be public.
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-The tests of the database and the API need `DEMANDIQ_TEST_DATABASE_URL` and are skipped without it. They delete
+The tests of the database, the API and the dashboard need `DEMANDIQ_TEST_DATABASE_URL` and are skipped without it. They delete
 the contents of that database, and refuse to run if its name does not contain "test". No test can reach the
 database in `DEMANDIQ_DATABASE_URL`.
 
 ## Roadmap
 
-- Interactive dashboard and container deployment
+- Container deployment
