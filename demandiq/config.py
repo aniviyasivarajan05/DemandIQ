@@ -2,6 +2,7 @@
 
 import os
 from dataclasses import dataclass, replace
+from math import isfinite
 from pathlib import Path
 
 from dotenv import dotenv_values
@@ -19,6 +20,27 @@ FORECAST_MODELS = (
 )
 
 
+# Service levels outside this range would need more past forecast errors than there are.
+SERVICE_LEVELS = (0.5, 0.99)
+
+
+@dataclass(frozen=True)
+class Assumptions:
+    """Inventory inputs that M5 does not record. They are assumed, not measured."""
+
+    lead_time_days: int = 7
+    review_period_days: int = 7
+    service_level: float = 0.95
+    ordering_cost: float = 5.0  # Per order of one product, in the currency of the prices.
+    holding_rate: float = 0.25  # Per year, as a share of unit cost.
+    unit_cost_share: float = 0.7  # Unit cost as a share of price.
+
+    @property
+    def protection_days(self) -> int:
+        """Days that stock must last: until the next review, and then until delivery."""
+        return self.lead_time_days + self.review_period_days
+
+
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path
@@ -30,6 +52,8 @@ class Settings:
     training_days: int | None
     default_model: str
     fallback_model: str
+    assumptions: Assumptions
+    stock_path: Path | None  # None means the default file of each store.
 
     @property
     def m5_dir(self) -> Path:
@@ -70,6 +94,10 @@ class Settings:
     @property
     def backtests_dir(self) -> Path:
         return self.data_dir / "backtests"
+
+    @property
+    def inventory_dir(self) -> Path:
+        return self.data_dir / "inventory"
 
     def create_directories(self) -> None:
         try:
@@ -113,6 +141,7 @@ def load_settings(env_file: Path = PROJECT_ROOT / ".env") -> Settings:
         )
     default_model = _model(values, "DEMANDIQ_DEFAULT_MODEL", "blend_50_50")
     fallback_model = _model(values, "DEMANDIQ_FALLBACK_MODEL", "moving_average_28")
+    stock_path = (values.get("DEMANDIQ_STOCK_PATH") or "").strip()
     return Settings(
         data_dir=data_dir.resolve(),
         log_level=log_level,
@@ -123,7 +152,51 @@ def load_settings(env_file: Path = PROJECT_ROOT / ".env") -> Settings:
         training_days=int(training_days) if training_days else None,
         default_model=default_model,
         fallback_model=fallback_model,
+        assumptions=_assumptions(values),
+        stock_path=(PROJECT_ROOT / stock_path).resolve() if stock_path else None,
     )
+
+
+def _assumptions(values: dict) -> Assumptions:
+    default = Assumptions()
+
+    def days(name, fallback):
+        text = (values.get(name) or str(fallback)).strip()
+        if not text.isdecimal():
+            raise ConfigurationError(f"{name} must be a whole number of days, 0 or more; got {text!r}")
+        return int(text)
+
+    def number(name, fallback, allowed, valid):
+        text = (values.get(name) or str(fallback)).strip()
+        try:
+            value = float(text)
+        except ValueError:
+            value = float("nan")
+        if not isfinite(value) or not valid(value):
+            raise ConfigurationError(f"{name} must be {allowed}; got {text!r}")
+        return value
+
+    low, high = SERVICE_LEVELS
+    assumptions = Assumptions(
+        lead_time_days=days("DEMANDIQ_LEAD_TIME_DAYS", default.lead_time_days),
+        review_period_days=days("DEMANDIQ_REVIEW_PERIOD_DAYS", default.review_period_days),
+        service_level=number(
+            "DEMANDIQ_SERVICE_LEVEL", default.service_level, f"a number from {low} to {high}",
+            lambda value: low <= value <= high),
+        ordering_cost=number(
+            "DEMANDIQ_ORDERING_COST", default.ordering_cost, "a number above 0",
+            lambda value: value > 0),
+        holding_rate=number(
+            "DEMANDIQ_HOLDING_RATE", default.holding_rate, "a number above 0, such as 0.25",
+            lambda value: value > 0),
+        unit_cost_share=number(
+            "DEMANDIQ_UNIT_COST_SHARE", default.unit_cost_share, "a number above 0 and up to 1",
+            lambda value: 0 < value <= 1),
+    )
+    if assumptions.protection_days < 1:
+        raise ConfigurationError(
+            "DEMANDIQ_LEAD_TIME_DAYS and DEMANDIQ_REVIEW_PERIOD_DAYS must add up to at least 1 day")
+    return assumptions
 
 
 def _model(values: dict, name: str, default: str) -> str:

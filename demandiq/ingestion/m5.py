@@ -76,6 +76,36 @@ class M5Adapter(DatasetAdapter):
         }
         return pd.DataFrame(frame)
 
+    def read_future(self, sales: pd.DataFrame, horizon: int) -> pd.DataFrame:
+        """Return the rows of the days after `sales`, with events, SNAP days and prices.
+
+        M5 publishes its calendar and prices beyond its last sales. Units are missing. `sales` are
+        the converted rows of the store; the result has the same columns that vary by day.
+        """
+        last = sales[sales["date"] == sales["date"].max()].reset_index(drop=True)
+        start = last["date"].iloc[0] + pd.Timedelta(days=1)
+        dates = pd.date_range(start, periods=horizon).strftime("%Y-%m-%d")
+        for name in (CALENDAR_FILE, PRICES_FILE):
+            if not (self.path / name).is_file():
+                raise DatasetError(f"M5 file not found: {self.path / name}")
+        listed = read_csv(self.path / CALENDAR_FILE)
+        require_columns(self.path / CALENDAR_FILE, listed.columns, ["d", "date"])
+        days = listed.loc[listed["date"].isin(dates), "d"].tolist()
+        if len(days) != horizon:
+            raise DatasetError(
+                f"{self.path / CALENDAR_FILE} covers {len(days)} of the {horizon} days to forecast, "
+                f"{dates[0]} to {dates[-1]}")
+        calendar = self._read_calendar(days, f"snap_{last['state'].iloc[0]}")
+        prices = self._read_prices(last["product_id"].astype(str), calendar["wm_yr_wk"])
+        count = len(last)
+        future = last.loc[last.index.repeat(horizon)].reset_index(drop=True)
+        future["date"] = np.tile(calendar["date"].to_numpy(), count)
+        future["price"] = prices.ravel()
+        future["snap"] = np.tile(calendar["snap"].to_numpy(), count)
+        for name in EVENT_COLUMNS:
+            future[name] = np.tile(calendar[name].to_numpy(dtype=object), count)
+        return future.assign(units_sold=np.nan)
+
     def _read_sales(self) -> tuple[pd.DataFrame, list[str]]:
         """Return the store's wide sales rows and the names of the daily columns."""
         path = self.path / SALES_FILE

@@ -15,6 +15,7 @@ def make_sales(units, product="P1", store="S1", start="2024-01-01", **columns):
         "product_id": product, "units_sold": np.asarray(units, dtype="float64"), "price": 2.0,
         "category": "C1", "department": "D1", "event_name_1": None, "event_type_1": None,
         "event_name_2": None, "event_type_2": None, "snap": False, "is_listed": True,
+        "state": "CA",
     })
     return frame.assign(**columns)
 

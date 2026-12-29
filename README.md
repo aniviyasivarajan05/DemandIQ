@@ -4,7 +4,8 @@ DemandIQ is a Python application for retail demand forecasting and inventory opt
 
 The project is in active development. Data validation, dataset ingestion, exploratory analysis,
 feature engineering, statistical and machine learning forecasting, rolling backtests and
-prediction intervals are available now; inventory features are on the [roadmap](#roadmap).
+prediction intervals are available now, as are inventory figures such as reorder points and safety
+stock. Order recommendations and simulation are on the [roadmap](#roadmap).
 
 ## Features
 
@@ -47,6 +48,8 @@ prediction intervals are available now; inventory features are on the [roadmap](
   intervals and reliability checks, and a price what-if limited to changes seen in the data.
 - **Promotion analysis:** promoted items against unit sales by product family, and revenue on days with
   and without promotions.
+- **Inventory analysis:** ABC-XYZ classes, reorder points and safety stock from the forecast of total
+  demand, order quantities, stockout risk, days of cover and overstock, with every assumption labelled.
 - **Data quality reports:** JSON for automation and plain text for review.
 - **Configuration:** settings from environment variables or a `.env` file.
 
@@ -67,12 +70,13 @@ source file -> dataset adapter -> validation -> typed sales data
 | `demandiq/features/` | Feature engineering |
 | `demandiq/forecasting/` | Statistical, machine learning and LSTM models and their pipelines |
 | `demandiq/evaluation/` | Forecast accuracy metrics, rolling backtests and interval coverage |
+| `demandiq/inventory/` | Stock files, product classes, inventory formulas and their report |
 | `demandiq/charts.py` | Charts and the HTML page used by the reports |
 | `demandiq/storage.py` | Reading and safely replacing pipeline files |
 | `demandiq/__main__.py` | Command line interface |
 | `tests/` | Automated tests and small sample files |
 
-The `inventory`, `api` and `dashboard` packages define the intended structure and contain no functionality yet.
+The `api` and `dashboard` packages define the intended structure and contain no functionality yet.
 
 ## Setup
 
@@ -101,6 +105,13 @@ To change settings, copy `.env.example` to `.env` and edit it:
 | `DEMANDIQ_TRAINING_DAYS` | all history | Days of history used to train machine learning models |
 | `DEMANDIQ_DEFAULT_MODEL` | `blend_50_50` | Preferred forecast model |
 | `DEMANDIQ_FALLBACK_MODEL` | `moving_average_28` | Model to use where the preferred one is not available |
+| `DEMANDIQ_LEAD_TIME_DAYS` | `7` | Assumed days from order to delivery |
+| `DEMANDIQ_REVIEW_PERIOD_DAYS` | `7` | Assumed days between two looks at the stock |
+| `DEMANDIQ_SERVICE_LEVEL` | `0.95` | Wanted chance of no stockout, from 0.5 to 0.99 |
+| `DEMANDIQ_ORDERING_COST` | `5` | Assumed cost of one order of one product |
+| `DEMANDIQ_HOLDING_RATE` | `0.25` | Assumed holding cost a year, as a share of unit cost |
+| `DEMANDIQ_UNIT_COST_SHARE` | `0.7` | Assumed unit cost as a share of price |
+| `DEMANDIQ_STOCK_PATH` | `raw/inventory/stock_<store>.csv` in the data directory | Current stock |
 
 ## Usage
 
@@ -765,6 +776,80 @@ be too low for products that rarely sell.
 
 This is one store and one 28-day period, so small differences between models are not conclusive.
 
+### Inventory analysis
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq sample-stock
+.\.venv\Scripts\python.exe -m demandiq inventory
+```
+
+`inventory` needs the results of `evaluate-holdout` and a stock file. The first run trains the default model
+once more, with its frozen settings, on all sales up to 2016-05-22, and forecasts 2016-05-23 to 2016-06-19.
+This takes about 90 seconds; later runs reuse the forecast and take a few seconds. The events, SNAP days and
+prices of those days come from the M5 files. Forecasts are saved to `data/forecasts/m5_<store>/future/`,
+and product figures, summaries and `report.html` to `data/inventory/m5_<store>/`.
+
+**Assumptions.** M5 has no stock levels, lead times, suppliers or costs. Lead time, review period, service
+level, ordering cost, holding rate and unit cost are settings (see [Setup](#setup)). The defaults are
+placeholders, not findings. They are repeated in the summary, the report and the tables that use them.
+
+**Stock file.** `sample-stock` writes made-up stock, marked `simulated` in every row, and never replaces a
+file with actual stock. A file of your own needs these columns, with one row per product:
+
+| Column | Rules |
+| --- | --- |
+| `store_id`, `product_id` | A product of the store |
+| `stock_date` | The last day of sales before the forecast |
+| `on_hand`, `on_order` | Whole units, zero or more |
+| `source` | `actual` or `simulated` |
+
+**Classes.** ABC ranks products by revenue of the last 52 weeks: A up to 80% of it, B up to 95%, C the rest. XYZ
+uses the coefficient of variation of weekly sales: X up to 0.5, Y up to 1, Z above. Weeks before a product
+went on sale do not count. Products with fewer than 13 weeks are "New", and those without sales "No sales".
+
+| Store CA_1, products (share of revenue) | X | Y | Z | New | No sales |
+| --- | --- | --- | --- | --- | --- |
+| A | 663 (50.0%) | 510 (26.5%) | 75 (3.5%) | 0 | 0 |
+| B | 164 (2.8%) | 632 (10.1%) | 137 (2.1%) | 0 | 0 |
+| C | 15 (0.1%) | 355 (2.6%) | 497 (2.3%) | 0 | 1 |
+
+**Formulas**
+
+- *Reorder point:* the quantile, at the service level, of total demand over lead time plus review period. It
+  comes from past errors of forecast totals over the same number of days, from 1 to 28. Daily quantiles are
+  never added up: that would give 65% more for CA_1.
+- *Safety stock:* the reorder point minus expected demand, never below zero.
+- *Order quantity (EOQ):* √(2DS/H), with D in units per year (mean daily forecast × 365), S the cost of an
+  order and H the holding rate times unit cost. It is 0 without demand and empty without a price. It ignores
+  shelf life and space, and exceeds 90 days of demand for 1,367 products.
+- *Stockout risk:* the chance that demand is more than the stock on hand during the lead time, and more than
+  the stock on hand and on order during lead time plus review period. The second assumes that everything on
+  order arrives in time.
+- *Days of cover:* stock divided by the mean daily forecast.
+- *Overstock:* units on hand and on order beyond what demand over the 28 forecast days stays within, at the
+  service level.
+
+**Comparison with the z-score formula.** The textbook formula is z × σ × √days, with σ the standard deviation
+of daily sales over the last 56 days. This is how often demand over 14 days stayed within the reorder point
+in the four backtest windows that have earlier errors (target 95%):
+
+| Sales volume | Forecast errors | z-score formula | Mean safety stock, units |
+| --- | --- | --- | --- |
+| Low | 95.2% | 89.5% | 5.9 against 3.6 |
+| Medium | 95.4% | 87.6% | 11.0 against 6.2 |
+| High | 94.9% | 84.6% | 29.0 against 15.2 |
+
+- For every group, the formula assumes that errors of different days are independent. They are not: over 14
+  days, errors are 1.45 to 1.8 times as large as it expects, although it is about right for a single day.
+- Slow sellers have two more problems. Their sales are mostly zeros with rare peaks, which a normal curve
+  misses. After 56 days without any variation, usually without sales, the formula asks for no safety stock,
+  yet 26% of these products sold something in the next 14 days.
+- A single unusual peak has the opposite effect and inflates σ, and with it the formula's safety stock.
+
+**Limits.** Sales are not demand: when a product was out of stock, nobody could buy it, and M5 does not record
+when. Forecasts and safety stock may therefore be too low. Lead time is treated as never varying. The results
+are not order recommendations.
+
 ### Input format
 
 | Column | Required | Values |
@@ -785,5 +870,5 @@ This is one store and one 28-day period, so small differences between models are
 
 ## Roadmap
 
-- Inventory policies, replenishment and scenario simulation
+- Order recommendations, inventory policies and scenario simulation
 - API, interactive dashboard and container deployment

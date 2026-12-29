@@ -162,6 +162,22 @@ def forecast_holdout(
 
     `sales` must not contain the units sold in the window.
     """
+    result = forecast_default(sales, window, frozen, training_days, directory, fingerprint)
+    folder = directory / "lstm"
+    if not is_finished(folder, fingerprint):
+        chosen = frozen[LstmModel.name]
+        model, frame, record = run_window(
+            make_panel(sales), window, chosen["settings"], chosen["epochs"])
+        lstm_backtest.save(folder, fingerprint, record, model, frame)
+        logger.info("LSTM: %.0f seconds", record["seconds"])
+    return add_lstm(result, folder)
+
+
+def forecast_default(
+    sales: pd.DataFrame, window: Window, frozen: dict, training_days: int | None,
+    directory: Path, fingerprint: str,
+) -> dict:
+    """Forecast the window with the weekly LightGBM models, the simple models and the blend."""
     if sales.loc[sales["date"] > window.origin, "units_sold"].notna().any():
         raise ValueError("Sales of the test period must be removed before forecasting")
     products = make_series(sales, window.origin)
@@ -188,16 +204,7 @@ def forecast_holdout(
             weekly_backtest.save(folder, fingerprint, record, frame)
             logger.info("Weekly LightGBM, week %s: %.0f seconds", week, record["seconds"])
         folders.append(folder)
-    result = add_models(result, folders, recent_revenue(known, window.origin))
-
-    folder = directory / "lstm"
-    if not is_finished(folder, fingerprint):
-        chosen = frozen[LstmModel.name]
-        model, frame, record = run_window(
-            make_panel(sales), window, chosen["settings"], chosen["epochs"])
-        lstm_backtest.save(folder, fingerprint, record, model, frame)
-        logger.info("LSTM: %.0f seconds", record["seconds"])
-    return add_lstm(result, folder)
+    return add_models(result, folders, recent_revenue(known, window.origin))
 
 
 def make_quantiles(

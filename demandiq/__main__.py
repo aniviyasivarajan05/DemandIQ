@@ -22,8 +22,10 @@ python -m demandiq elasticity      relate M5 sales to price changes, by departme
 python -m demandiq what-if PRODUCT PRICE  sales associated with another price of an M5 product
 python -m demandiq promotions      relate Favorita unit sales to the number of promoted items
 python -m demandiq promotion-revenue compare Rossmann revenue on days with and without promotions
+python -m demandiq sample-stock    write a simulated stock file for trying out `inventory`
+python -m demandiq inventory       forecast after the data, then reorder points, safety stock and risks
 
-`quality`, `ingest` and the commands from `segment-customers` on accept --dataset NAME to use another
+`quality`, `ingest` and the commands from `segment-customers` to `promotion-revenue` accept --dataset NAME to use another
 dataset than the configured one.
 """
 
@@ -49,6 +51,7 @@ from demandiq.ingestion.analyses import require_analysis
 from demandiq.ingestion.m5_pipeline import ingest_store
 from demandiq.ingestion.pipeline import ingest_dataset
 from demandiq.ingestion.registry import DATASETS, get_adapters
+from demandiq.inventory.pipeline import analyze_inventory, write_samples
 from demandiq.logging_config import configure_logging
 
 logger = logging.getLogger("demandiq")
@@ -56,7 +59,7 @@ logger = logging.getLogger("demandiq")
 # These read the converted M5 stores and forecast units sold.
 DEMAND_COMMANDS = (
     "explore", "build-features", "forecast", "train-models", "backtest", "backtest-weekly",
-    "forecast-quantiles", "backtest-lstm", "evaluate-holdout",
+    "forecast-quantiles", "backtest-lstm", "evaluate-holdout", "sample-stock", "inventory",
 )
 # Command: the analysis it performs, the dataset it is written for, the function and the help text.
 MARKET_COMMANDS = {
@@ -119,6 +122,9 @@ def main(argv: Sequence[str] = ()) -> int:
     commands.add_parser("backtest-lstm", help="add a small neural network to the backtest")
     commands.add_parser(
         "evaluate-holdout", help="evaluate the frozen models once on the reserved test period")
+    commands.add_parser("sample-stock", help="write a simulated stock file, not real stock")
+    commands.add_parser(
+        "inventory", help="calculate reorder points, safety stock, order quantities and stock risks")
     args = parser.parse_args(argv)
 
     configure_logging()
@@ -164,6 +170,12 @@ def main(argv: Sequence[str] = ()) -> int:
             from demandiq.evaluation.holdout import evaluate_holdout
 
             return backtest(settings, evaluate_holdout)
+        if args.command == "sample-stock":
+            for path in write_samples(settings):
+                logger.info("Saved SIMULATED stock, not real data: %s", path)
+            return 0
+        if args.command == "inventory":
+            return backtest(settings, analyze_inventory)
         settings.create_directories()
     except DemandIQError as exc:
         logger.error("%s", exc)
