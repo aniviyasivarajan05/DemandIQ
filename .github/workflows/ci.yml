@@ -125,7 +125,8 @@ jobs:
         if: always()
         run: |
           docker image ls --format 'table {{.Repository}}\t{{.Size}}' | grep -E 'REPOSITORY|demandiq'
-          docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}'
+          docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' | tee memory.log
+          echo "::notice title=Idle memory after a restart::$(paste -sd ';' memory.log)"
       - name: Logs
         if: failure()
         run: docker compose -p demandiq-test logs --tail 200

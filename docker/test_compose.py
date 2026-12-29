@@ -91,12 +91,17 @@ def test_images_are_small_in_content_and_rights():
                                   "streamlit") if f"{name}==" in packages]
 
 
-def test_api_answers_from_the_loaded_data(loaded):
+def test_api_answers_from_the_loaded_data(loaded, capsys):
     assert call("/health")[0] == 200
     status, products = call("/products")
     assert status == 200 and products["page"]["total"] == SALES["product_id"].nunique()
     status, simulation = call("/simulation/run", {"product_limit": 50, "runs": 100, "days": 84})
     assert status == 200 and len(simulation["data"]["product_ids"]) == SALES["product_id"].nunique()
+    now, peak = (int(compose("exec", "-T", "api", "cat", f"/sys/fs/cgroup/memory.{name}")) / 1e6
+                 for name in ("current", "peak"))
+    with capsys.disabled():  # A notice of the GitHub Actions run.
+        print(f"\n::notice title=API memory with synthetic data::{now:.0f} MB after the largest simulation, "
+              f"{peak:.0f} MB at the highest")
 
 
 def test_dashboard_shows_the_loaded_data(loaded):
