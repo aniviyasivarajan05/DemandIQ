@@ -1080,7 +1080,8 @@ It opens at <http://localhost:8501>. For an API at another address, set `DEMANDI
 - The chart of the whole store has no prediction range, because ranges of single products cannot be added up. The
   Overview shows a range for one product instead.
 - Answers are kept for 10 minutes. "Reload data" in the menu asks the API again, for example after a load.
-- If the API does not answer, the page says so and offers to try again.
+- A hosted API that sleeps when idle is given 120 seconds to start, and the page loads when it answers. After that,
+  the page says what is wrong and offers to try again. Simulations are never sent again without a click.
 
 The theme is in `.streamlit/config.toml`; styles, cards, tables and charts are in `demandiq/dashboard/ui.py`.
 

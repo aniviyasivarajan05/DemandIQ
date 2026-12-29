@@ -4,7 +4,7 @@ import pandas as pd
 import streamlit as st
 
 from demandiq.dashboard import ui
-from demandiq.dashboard.client import ApiRejected, get, simulate
+from demandiq.dashboard.client import ApiRejected, ApiUnavailable, get, simulate
 
 # The limits of the API. A test compares them with its documentation.
 LIMITS = {"product_limit": (1, 50), "lead_time_days": (1, 21), "service_level": (0.5, 0.99),
@@ -72,6 +72,10 @@ with own:
         given["service_level"] = service / 100 if service != round(saved["service_level"] * 100) else None
         given["holding_rate"] = holding / 100 if holding != round(saved["holding_rate"] * 100) else None
         st.session_state["simulation"] = inputs | {name: value for name, value in given.items() if value is not None}
+    # A simulation that failed runs again only when the reader asks for it.
+    if st.session_state.get("retry") and "failed_simulation" in st.session_state:
+        st.session_state["simulation"] = st.session_state["failed_simulation"]
+    st.session_state.pop("failed_simulation", None)
     if "simulation" not in st.session_state:
         ui.empty("Choose assumptions and run the simulation to see results here.")
     else:
@@ -80,6 +84,9 @@ with own:
         except ApiRejected as exc:
             st.error(ui.plain(exc), icon=":material/error:")
             st.stop()
+        except ApiUnavailable:
+            st.session_state["failed_simulation"] = st.session_state.pop("simulation")
+            raise
         cases = {name: {row["policy"]: row for row in result.data[name]["results"]} for name in ("base", "changed")}
         inputs = result.data["changed"]["inputs"]
         limit = "no budget limit" if inputs["order_budget"] is None else f"budget {ui.number(inputs['order_budget'])}"

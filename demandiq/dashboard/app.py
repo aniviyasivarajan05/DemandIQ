@@ -56,5 +56,5 @@ def failure(error: DemandIQError) -> None:
         if isinstance(error, ApiUnavailable):
             st.markdown("The dashboard shows nothing without the API. Check that the API and its database are "
                         "running and that `DEMANDIQ_API_URL` is its address, then try again.")
-        if st.button("Try again", type="primary", icon=":material/refresh:", key="retry"):
-            st.rerun()
+        # The click itself runs the page again. Another rerun here would send every request twice.
+        st.button("Try again", type="primary", icon=":material/refresh:", key="retry")

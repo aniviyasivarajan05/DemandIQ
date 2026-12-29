@@ -12,6 +12,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
@@ -29,7 +30,9 @@ DASHBOARD = f"http://127.0.0.1:{os.environ.get('DEMANDIQ_DASHBOARD_PORT', '8501'
 PAGE = """
 import json
 from streamlit.testing.v1 import AppTest
-app = AppTest.from_file("/app/streamlit_app.py", default_timeout=60).run()
+from demandiq.dashboard import client
+client.START_SECONDS = SECONDS
+app = AppTest.from_file("/app/streamlit_app.py", default_timeout=120).run()
 print("PAGE" + json.dumps({"errors": [item.value for item in app.error], "exceptions": len(app.exception),
                            "text": " ".join(item.value for item in app.markdown)}))
 """
@@ -64,8 +67,10 @@ def wait_for(path: str, status: int) -> dict:
         time.sleep(1)
 
 
-def page() -> dict:
-    lines = compose("exec", "-T", "dashboard", "python", "-c", PAGE).splitlines()
+def page(seconds: int = 5) -> dict:
+    """What the first page shows, when it gives the API this long to start."""
+    code = PAGE.replace("= SECONDS", f"= {seconds}")
+    lines = compose("exec", "-T", "dashboard", "python", "-c", code).splitlines()
     return json.loads(next(line for line in lines if line.startswith("PAGE")).removeprefix("PAGE"))
 
 
@@ -130,6 +135,13 @@ def test_api_outage_and_restart(loaded):
     compose("stop", "api")
     try:
         assert "The API cannot be reached" in page()["errors"][0]
+        with ThreadPoolExecutor() as pool:
+            opened = pool.submit(page, 90)  # Opened while the API is away, it loads when the API is back.
+            time.sleep(10)
+            assert not opened.done()
+            compose("start", "api")
+            shown = opened.result()
+        assert not shown["errors"] and not shown["exceptions"] and shown["text"]
     finally:
         compose("start", "api")
     wait_for("/health", 200)

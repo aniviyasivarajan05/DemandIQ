@@ -4,6 +4,7 @@ import io
 import subprocess
 import sys
 import tomllib
+from types import SimpleNamespace
 
 import httpx2
 import pandas as pd
@@ -33,6 +34,20 @@ def fresh():
     st.cache_resource.clear()
 
 
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    """A clock for the client that moves only when it waits, so that no test does."""
+    clock = SimpleNamespace(now=0.0)
+    clock.monotonic = clock.perf_counter = lambda: clock.now
+
+    def sleep(seconds):
+        clock.now += seconds
+
+    clock.sleep = sleep
+    monkeypatch.setattr(api, "time", clock)
+    return clock
+
+
 @pytest.fixture
 def connected(client, monkeypatch):  # noqa: F811
     """Send the requests of the dashboard to the API, and record them."""
@@ -40,6 +55,7 @@ def connected(client, monkeypatch):  # noqa: F811
 
     class Recorder:
         def request(self, method, path, **options):
+            options.pop("timeout", None)  # The test client has none.
             sent.append((method, path.removeprefix("/api/v1"), options))
             return client.request(method, path, **options)
 
@@ -429,6 +445,130 @@ def test_slow_api_is_explained(monkeypatch):
 
     answer_with(monkeypatch, slow)
     assert "took too long" in show("overview").error[0].value
+
+
+# An API that sleeps
+
+
+WAITING_PAGE = {"text": "<html>Your service is waking up</html>", "headers": {"content-type": "text/html"}}
+
+
+def refused(request):
+    raise httpx2.ConnectError("refused")
+
+
+def held(request):
+    raise httpx2.ReadTimeout("held")
+
+
+@pytest.fixture
+def sleeping(client, clock, monkeypatch):  # noqa: F811
+    """An API that gives another answer until it has started. Records the requests and the messages while waiting."""
+    state = SimpleNamespace(sent=[], shown=[], ready=0, asleep=refused, answers=None)
+
+    def handler(request):
+        path = request.url.path.removeprefix("/api/v1")
+        state.sent.append((request.method, path))
+        if clock.now < state.ready:
+            return state.asleep(request)
+        if state.answers and (answer := state.answers(request)):
+            return answer
+        reply = client.request(request.method, request.url.raw_path.decode(), content=request.content,
+                               headers={"content-type": "application/json"})
+        return httpx2.Response(reply.status_code, json=reply.json())
+
+    spinner = st.spinner
+    monkeypatch.setattr(st, "spinner", lambda text, **options: (state.shown.append(text), spinner(text, **options))[1])
+    answer_with(monkeypatch, handler)
+    return state
+
+
+def posts(state) -> int:
+    return sum(method == "POST" for method, _ in state.sent)
+
+
+def press_run(app: AppTest) -> AppTest:
+    return next(item for item in app.button if item.label == "Run simulation").click().run()
+
+
+@pytest.mark.parametrize("asleep", [
+    refused, held, lambda request: httpx2.Response(502, text="<html>Bad gateway</html>"),
+    lambda request: httpx2.Response(503, **WAITING_PAGE), lambda request: httpx2.Response(504, json={"message": "?"}),
+    lambda request: httpx2.Response(200, **WAITING_PAGE)],
+    ids=["refused", "held", "502", "503 page", "504 json", "200 page"])
+def test_page_loads_by_itself_when_the_api_has_started(sleeping, clock, asleep):
+    sleeping.ready, sleeping.asleep = 60, asleep
+    app = healthy(show("overview"))
+    assert metrics(app) and not [item for item in app.button if item.key == "retry"]
+    assert sleeping.shown == ["Starting the service, this can take about a minute"] and 60 <= clock.now < 65
+    early = sleeping.sent[:sleeping.sent.index(("GET", "/live"))]
+    assert len(early) == 1 and sleeping.sent.count(early[0]) == 2  # Only /live is asked while waiting.
+
+
+def test_api_that_never_starts_is_explained_after_two_minutes(sleeping, clock):
+    sleeping.ready = 1e9
+    app = show("overview")
+    assert "The API cannot be reached" in app.error[0].value and app.button(key="retry")
+    assert 110 <= clock.now <= 120 and len(sleeping.sent) - sleeping.sent.count(("GET", "/live")) == 1
+    waited, sleeping.ready = clock.now, 0
+    healthy(app.button(key="retry").click().run())
+    assert clock.now == waited
+
+
+def test_page_does_not_wait_when_the_api_is_awake(sleeping, clock):
+    healthy(show("overview"))
+    assert clock.now == 0 and not sleeping.shown and ("GET", "/live") not in sleeping.sent
+
+
+def test_api_without_its_database_is_not_starting(sleeping, clock):
+    sleeping.answers = lambda request: httpx2.Response(503, json=error_body("unavailable", "The database is away"))
+    assert "The database is away" in show("overview").error[0].value
+    assert clock.now == 0 and not sleeping.shown
+
+
+def test_slow_answer_of_an_awake_api_gets_more_time(sleeping, clock):
+    limits = []
+
+    def slow(request):
+        if request.url.path != "/api/v1/live":
+            limits.append(request.extensions["timeout"]["read"])
+            if limits[-1] < 10:
+                raise httpx2.ReadTimeout("slow")
+
+    sleeping.answers = slow
+    healthy(show("datasets"))
+    assert limits[:2] == [5, 20] and clock.now == 0
+
+
+def test_simulation_waits_for_the_api_and_is_sent_once(sleeping, clock):
+    app = healthy(show("simulator"))
+    sleeping.ready = 60
+    healthy(press_run(app))
+    assert posts(sleeping) == 1 and sleeping.sent[-1][0] == "POST" and clock.now >= 60
+
+
+def test_simulation_is_not_sent_to_an_api_that_never_starts(sleeping):
+    app = show("simulator")
+    sleeping.ready = 1e9
+    app = press_run(app)
+    assert "The API cannot be reached" in app.error[0].value and posts(sleeping) == 0
+    sleeping.ready = 0
+    healthy(app.button(key="retry").click().run())
+    assert posts(sleeping) == 1 and "Results" in text(app)
+
+
+@pytest.mark.parametrize("failure", [refused, held, lambda request: httpx2.Response(502, **WAITING_PAGE)],
+                         ids=["refused", "held", "502"])
+def test_failed_simulation_is_repeated_only_by_a_click(sleeping, clock, failure):
+    app = show("simulator")
+    sleeping.answers = lambda request: failure(request) if request.method == "POST" else None
+    app = press_run(app)
+    assert app.error and app.button(key="retry") and posts(sleeping) == 1 and clock.now == 0
+    app.button(key="retry").click().run()
+    assert app.error and posts(sleeping) == 2  # One for each click.
+    healthy(app.switch_page("demandiq/dashboard/pages/datasets.py").run())
+    healthy(app.switch_page("demandiq/dashboard/pages/simulator.py").run())
+    assert posts(sleeping) == 2
 
 
 def test_unexpected_errors_have_no_details(connected, monkeypatch, capsys):
