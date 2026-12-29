@@ -43,6 +43,10 @@ prediction intervals are available now; inventory features are on the [roadmap](
   clusters, monthly cohort retention, and products by net revenue and return rate.
 - **Basket analysis:** product pairs with support, confidence and lift, checked in separate orders, and
   reorder rates by product, aisle and department.
+- **Price analysis:** how often prices change, price elasticity by department and product with 95%
+  intervals and reliability checks, and a price what-if limited to changes seen in the data.
+- **Promotion analysis:** promoted items against unit sales by product family, and revenue on days with
+  and without promotions.
 - **Data quality reports:** JSON for automation and plain text for review.
 - **Configuration:** settings from environment variables or a `.env` file.
 
@@ -59,7 +63,7 @@ source file -> dataset adapter -> validation -> typed sales data
 | `demandiq/config.py` | Settings and their validation |
 | `demandiq/ingestion/` | Dataset adapters, preprocessing, conversion pipelines and supported analyses |
 | `demandiq/validation/` | Table formats, checks and quality reports |
-| `demandiq/analytics/` | Exploration, customer, return, basket and reorder analyses |
+| `demandiq/analytics/` | Exploration, customer, return, basket, reorder, price and promotion analyses |
 | `demandiq/features/` | Feature engineering |
 | `demandiq/forecasting/` | Statistical, machine learning and LSTM models and their pipelines |
 | `demandiq/evaluation/` | Forecast accuracy metrics, rolling backtests and interval coverage |
@@ -289,6 +293,82 @@ The highest lifts are mostly varieties of one product.
 
 **Reorders.** 59.0% of items had been ordered before by the same user. `days_since_prior_order` is capped at
 30, so the analysis gives the median and the share at the cap, not a mean.
+
+### Price and promotion analysis
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq elasticity --dataset m5
+.\.venv\Scripts\python.exe -m demandiq what-if FOODS_3_681 1.25 --dataset m5
+.\.venv\Scripts\python.exe -m demandiq promotions --dataset favorita
+.\.venv\Scripts\python.exe -m demandiq promotion-revenue --dataset rossmann
+```
+
+Tables, `summary.md` and `report.html` are saved to `data/reports/m5_<store>/elasticity/`,
+`data/reports/favorita/promotions/` and `data/reports/rossmann/promotions/`. `what-if` reads the saved
+elasticity results and only prints its answer.
+
+**These are associations, not effects.** Prices and promotions are planned: promotions are often placed in
+busy periods, and prices cut because a product sells badly or together with advertising that the data does
+not record. There is no cost data, so profit and return on promotions are not calculated.
+
+**Price changes, M5 store CA_1.** Prices are set per week. 31% of the 3,049 products never changed price, the
+median number of changes in five years is 1 and the median change is 7.5%. 35 product-weeks with a price
+over 3 times above or below the product's median are treated as errors and left out of the estimates.
+
+**Elasticity by department.** A Poisson regression on weekly units, which allows weeks without sales. Every
+product is compared with itself and has its own trend. Every week has its own level in each department,
+which absorbs season, events and SNAP. Weeks before a product went on sale and the reserved test period
+are not used. An elasticity of -2 means sales about 2% lower where the price is 1% higher.
+
+| Department | Elasticity (95% interval) | First half | Second half |
+| --- | --- | --- | --- |
+| FOODS_1 | -2.9 (-4.0 to -1.8) | -2.5 | -2.4 |
+| FOODS_2 | -1.4 (-2.1 to -0.7) | -1.3 | -2.3 |
+| FOODS_3 | -2.5 (-2.9 to -2.1) | -2.2 | -2.4 |
+| HOBBIES_1 | -1.5 (-2.3 to -0.7) | -1.0 | -1.9 |
+| HOBBIES_2 | -1.2 (-2.0 to -0.3) | -1.0 | -1.5 |
+| HOUSEHOLD_1 | -2.3 (-3.4 to -1.2) | -1.2 | -2.1 |
+| HOUSEHOLD_2 | -0.7 (-1.3 to -0.2) | -1.1 | -0.1 |
+
+Only FOODS_2 differs between the halves by more than chance explains. The intervals are wide, so agreement
+is a weak confirmation, and in the second half HOUSEHOLD_2 shows no clear link with price.
+
+**Elasticity by product.** 493 products have at least 4 price changes, a price range of 10%, 104 weeks on
+sale and 52 weeks with sales. The other 2,556 are marked as not enough data. Doubtful estimates are kept
+and marked:
+
+| Result | Products |
+| --- | --- |
+| Extreme, beyond 5 in either direction | 117 |
+| Wrong sign, higher prices with higher sales | 120 (146 with extreme ones) |
+| Not precise, interval includes zero or is wider than 1.5 either side | 246 |
+| Not stable, halves differ | 2 |
+| Not checked, too little variation in one half | 3 |
+| Reliable | 5 |
+
+- The five are all in FOODS_3, and three of them share the same price history, so they are not five
+  independent findings. For most products, use the department estimate as a rough guide only.
+- Prices stay the same for months while sales drift, so usual standard errors are far too small. The error
+  is measured instead, by moving the prices in time. With prices moved to wrong dates, 12% of products still
+  seem to react where 5% are expected, so product intervals remain somewhat too narrow.
+- Only clear results pass, so reliable estimates tend to be too large.
+
+**What-if.** Works for reliable products only. The new price must lie within the prices seen, and the change
+must not exceed the largest single cut or rise seen. The range covers uncertainty in the elasticity, not
+normal ups and downs in sales.
+
+**Promoted items, Favorita.** The number of promoted items is related to a family's unit sales, controlling
+for every store's weekday pattern, calendar months, holidays, events and make-up workdays. Dates before
+2014-04-01, when promotions are first recorded, are left out. 26 of 33 families have enough promotions; in
+25 sales are clearly higher with more promoted items, and in BREAD/BAKERY the difference is not clear.
+Against no promoted items, the usual number goes with a median of 9% higher sales (9% as well when stores
+are compared on the same date). School and office supplies, 591% higher, show the limits: promotions there
+probably coincide with the start of school.
+
+**Promotion days, Rossmann.** This is revenue, not units. On open days, a store takes 38.8% more on promotion
+days than on the same weekday without a promotion, and 38.9% (36.0% to 41.9%) after allowing for months and
+holidays. The difference falls from 60% on Mondays to 21% on Fridays and is similar in every year.
+Promotions never run at weekends, so nothing can be said about those days.
 
 ### Exploratory analysis
 
@@ -705,6 +785,5 @@ This is one store and one 28-day period, so small differences between models are
 
 ## Roadmap
 
-- Pricing and promotion analysis
 - Inventory policies, replenishment and scenario simulation
 - API, interactive dashboard and container deployment

@@ -6,6 +6,8 @@ import pytest
 
 from demandiq.__main__ import MARKET_COMMANDS, main
 from demandiq.analytics import baskets, clustering, customers
+from demandiq.ingestion.analyses import supported_analyses
+from demandiq.ingestion.registry import DATASETS
 
 REFERENCE = pd.Timestamp("2030-04-11")
 
@@ -361,7 +363,9 @@ def test_dataset_may_come_from_configuration(processed, monkeypatch):
 @pytest.mark.parametrize("command", list(MARKET_COMMANDS))
 def test_unsupported_datasets_are_refused(processed, capsys, command):
     analysis, dataset, *_ = MARKET_COMMANDS[command]
-    for other in ("m5", "favorita", "rossmann", "csv"):
+    others = [name for name in DATASETS if analysis not in supported_analyses(name)]
+    assert len(others) >= 2
+    for other in others:
         assert main([command, "--dataset", other]) == 1
         error = capsys.readouterr().err
         assert f"{other} does not support {analysis}" in error

@@ -82,6 +82,33 @@ def line_chart(table, x: str, y: str) -> go.Figure:
     return style_chart(figure, 300)
 
 
+def interval_chart(
+    table: pd.DataFrame, label: str, value: str, low: str, high: str, number: str
+) -> go.Figure:
+    """One dot per row with its interval, and a line at zero."""
+    names, values = table[label].astype(str), table[value].astype("float64")
+    text = [f"{middle:{number}} ({bottom:{number}} to {top:{number}})"
+            for middle, bottom, top in zip(values, table[low], table[high])]
+    figure = go.Figure(go.Scatter(
+        x=values, y=names, mode="markers", customdata=text,
+        marker={"color": BLUE, "size": 9},
+        error_x={"type": "data", "symmetric": False, "array": table[high] - values,
+                 "arrayminus": values - table[low], "color": BLUE, "thickness": 2, "width": 0},
+        hovertemplate="%{y}: %{customdata}<extra></extra>",
+    ))
+    # The values stand in a column of their own, where they cannot cover an interval.
+    # Rows are given by position, because a name such as "2015" would be read as a number.
+    for position, shown in enumerate(text):
+        figure.add_annotation(
+            x=1.01, xref="paper", xanchor="left", y=position, text=shown, showarrow=False,
+            font={"color": INK})
+    figure.update_xaxes(tickformat=number, gridcolor=GRID, zeroline=True, zerolinecolor=MUTED,
+                        rangemode="tozero")
+    figure.update_yaxes(type="category", autorange="reversed", showgrid=False, ticksuffix="  ")
+    style_chart(figure, 80 + 26 * max(len(table), 3))
+    return figure.update_layout(margin_r=170)
+
+
 def heatmap(table: pd.DataFrame, number: str) -> go.Figure:
     """One cell per row and column of the table, darker for higher values, each with its value."""
     values = table.astype("float64")

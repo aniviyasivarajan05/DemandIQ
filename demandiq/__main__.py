@@ -18,8 +18,13 @@ python -m demandiq retention       measure how many customers buy again, by mont
 python -m demandiq returns         rank products by net revenue and return rate
 python -m demandiq baskets         find products that are ordered together
 python -m demandiq reorders        describe reorder rates, basket sizes and days between orders
+python -m demandiq elasticity      relate M5 sales to price changes, by department and product
+python -m demandiq what-if PRODUCT PRICE  sales associated with another price of an M5 product
+python -m demandiq promotions      relate Favorita unit sales to the number of promoted items
+python -m demandiq promotion-revenue compare Rossmann revenue on days with and without promotions
 
-`quality`, `ingest` and the last five commands accept --dataset NAME to use another dataset than the configured one.
+`quality`, `ingest` and the commands from `segment-customers` on accept --dataset NAME to use another
+dataset than the configured one.
 """
 
 import argparse
@@ -30,7 +35,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from demandiq import __version__
-from demandiq.analytics import market_reports
+from demandiq.analytics import market_reports, pricing_reports
 from demandiq.analytics.report import explore_store
 from demandiq.config import Settings, load_settings
 from demandiq.errors import ConfigurationError, DemandIQError
@@ -70,6 +75,15 @@ MARKET_COMMANDS = {
     "reorders": (
         "reorder_behavior", market_reports.GROCERY, market_reports.report_reorders,
         "describe reorder rates, basket sizes and days between orders"),
+    "elasticity": (
+        "price_analysis", pricing_reports.M5, pricing_reports.report_elasticity,
+        "relate M5 sales to price changes, by department and product"),
+    "promotions": (
+        "promotion_analysis", pricing_reports.FAVORITA, pricing_reports.report_promotions,
+        "relate Favorita unit sales to the number of promoted items"),
+    "promotion-revenue": (
+        "promotion_analysis", pricing_reports.ROSSMANN, pricing_reports.report_promotion_revenue,
+        "compare Rossmann revenue on days with and without promotions"),
 }
 
 
@@ -83,7 +97,12 @@ def main(argv: Sequence[str] = ()) -> int:
     market = [
         commands.add_parser(name, help=help_text)
         for name, (_, _, _, help_text) in MARKET_COMMANDS.items()]
-    for command in (quality, ingest, *market):
+    what_if = commands.add_parser(
+        "what-if", help="show the sales associated with another price of an M5 product")
+    what_if.add_argument("product", help="for example FOODS_3_681")
+    what_if.add_argument("price", type=float)
+    what_if.add_argument("--store", help="default: the first configured M5 store")
+    for command in (quality, ingest, *market, what_if):
         command.add_argument(
             "--dataset", metavar="NAME",
             help=f"{', '.join(DATASETS)} (default: the configured dataset)")
@@ -112,6 +131,12 @@ def main(argv: Sequence[str] = ()) -> int:
             return ingest_configured(settings.for_dataset(args.dataset))
         if args.command in MARKET_COMMANDS:
             return analyze_market(settings.for_dataset(args.dataset), args.command)
+        if args.command == "what-if":
+            settings = settings.for_dataset(args.dataset)
+            check_dataset(settings, "what-if", "price_analysis", pricing_reports.M5)
+            store = (args.store or settings.m5_stores[0]).strip().upper()
+            print(pricing_reports.what_if(settings, store, args.product, args.price))
+            return 0
         if args.command in DEMAND_COMMANDS:
             check_demand_dataset(settings, args.command)
         if args.command == "ingest-m5":
@@ -173,17 +198,24 @@ def ingest_configured(settings: Settings) -> int:
     return 0
 
 
-def analyze_market(settings: Settings, command: str) -> int:
-    analysis, dataset, run, _ = MARKET_COMMANDS[command]
+def check_dataset(settings: Settings, command: str, analysis: str, dataset: str) -> None:
+    """Refuse a dataset that does not allow the analysis, or that the command cannot read."""
     require_analysis(settings.dataset, analysis)
     if settings.dataset != dataset:
         raise ConfigurationError(
             f"{command} reads {dataset} only and cannot use {settings.dataset} yet. "
             f"Use --dataset {dataset}")
-    started = time.perf_counter()
-    directory, summary = run(settings)
-    print(summary)
-    logger.info("Saved %s in %.1f seconds", directory, time.perf_counter() - started)
+
+
+def analyze_market(settings: Settings, command: str) -> int:
+    analysis, dataset, run, _ = MARKET_COMMANDS[command]
+    check_dataset(settings, command, analysis, dataset)
+    # M5 is converted and analysed per store.
+    for store in [(name,) for name in settings.m5_stores] if dataset == "m5" else [()]:
+        started = time.perf_counter()
+        directory, summary = run(settings, *store)
+        print(summary)
+        logger.info("Saved %s in %.1f seconds", directory, time.perf_counter() - started)
     return 0
 
 
