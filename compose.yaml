@@ -1,4 +1,4 @@
-# PostgreSQL, the API and the dashboard on this computer. See "Containers" in README.md.
+# PostgreSQL, the API and the dashboard on this computer. See "Containers" in docs/operations.md.
 services:
   database:
     image: postgres:17-alpine

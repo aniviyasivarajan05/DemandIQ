@@ -1,0 +1,389 @@
+# Forecasting
+
+Features, models, backtests, prediction intervals and the final evaluation, in the order in which they were made.
+
+## Feature engineering
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq build-features
+```
+
+Features are saved to `data/features/m5_<store>.parquet`, with one row per product on sale and
+date. `units_sold` is the target. With the default 28-day horizon the features are:
+
+| Group | Features |
+| --- | --- |
+| Product | `category`, `department` |
+| Sales lags | `sales_lag_28`, `_35`, `_42`, `_56`, `_364` |
+| Rolling sales, 7, 28 and 56 days | `sales_mean_*`, `sales_std_*`, `sales_zero_share_*` |
+| Calendar | `day_of_week` (Monday is 0), `is_weekend`, `day_of_month`, `week_of_year`, `month`, `year` |
+| Events | `event_name_1`, `event_type_1`, `event_name_2`, `event_type_2`, `is_event`, `snap` |
+| Price | `price`, `price_change_7`, `price_change_28`, `price_to_average` |
+
+- **No sales leakage:** sales features use only sales at least one horizon before the target
+  date. The four recent lags move with the horizon, in whole weeks.
+- **Known future inputs:** event, SNAP and price features describe the target date. They assume
+  the event calendar and prices for the forecast period are known when forecasting. If prices
+  are not planned that far ahead, accuracy measured with these features will be optimistic.
+- **Missing history:** lags and windows that reach before a product went on sale are left empty.
+- **Price features:** `price_change_*` compares the price with 7 or 28 days earlier.
+  `price_to_average` divides it by the product's average price up to that date.
+
+## Statistical forecasting
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq forecast
+```
+
+The last forecast horizon in the data (28 days by default) is reserved as a final test period and
+is not used. The horizon before it is the validation period, and models learn only from earlier
+sales, starting when each product went on sale.
+
+| Model | Forecast |
+| --- | --- |
+| `naive` | Last day repeated |
+| `seasonal_naive` | Last week repeated |
+| `moving_average_28` | Mean of the last 28 days |
+| `ets` | Exponential smoothing with an additive weekly pattern |
+| `arima` | ARIMA(1,0,1)(0,1,1) with a weekly season |
+
+The first three run on every product. ETS and ARIMA run on a reproducible sample of 200 products,
+stratified by category and sales volume. All five also run on total sales per department. If a
+model fails, seasonal naive replaces it and the reason is recorded. Negative forecasts are set to
+zero and counted.
+
+Forecasts, metrics, diagnostics and the sample are saved to `data/forecasts/m5_<store>/`.
+Forecasts have the columns `store_id`, `product_id`, `date`, `model`, `forecast` and
+`forecast_origin`, the last day of sales that the model could use. In the department file,
+`product_id` holds the department.
+
+Validation results for store CA_1, 2016-03-28 to 2016-04-24:
+
+| Model | WAPE, all 3,049 products | WAPE, 200-product sample | WAPE, 7 departments |
+| --- | --- | --- | --- |
+| `naive` | 93.2% | 90.0% | 26.7% |
+| `seasonal_naive` | 88.8% | 86.7% | 15.5% |
+| `moving_average_28` | 74.5% | 71.9% | 19.4% |
+| `ets` | not run | 71.9% | 13.6% |
+| `arima` | not run | 70.7% | 10.1% |
+
+These come from a single 28-day period, so small differences between models are not conclusive.
+WAPE is total absolute error divided by total units sold. The metrics file also has MAE, RMSE,
+MASE, RMSSE and bias (positive means over-forecasting).
+
+## Machine learning forecasting
+
+Run `build-features` and `forecast` first, then:
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq train-models
+```
+
+Random Forest, XGBoost and LightGBM each learn one model across all products from the features
+above. The steps keep later sales out of every decision:
+
+1. Three or four fixed settings per model are trained on the earlier history and scored on the
+   28 days before the forecast origin. The boosting models also stop adding trees there.
+2. The settings with the lowest RMSSE are trained again on all history up to the origin.
+3. The validation period is forecast once. The final test period is not used.
+
+XGBoost and LightGBM use Tweedie or Poisson objectives, which suit sales that are often zero.
+Random Forest trains on a random sample of 500,000 rows. Categories that were not seen in training
+are treated as missing. One store takes about ten minutes and 3 to 4 GB of memory; set
+`DEMANDIQ_TRAINING_DAYS` to use less history.
+
+Models, forecasts, every tuning trial, metrics by category and sales volume, and feature
+importance are saved to `data/models/m5_<store>/`. Model files use joblib, which can run code when
+loaded, so only open files you created.
+
+Validation results for store CA_1, 2016-03-28 to 2016-04-24:
+
+| Model | RMSSE, all products | WAPE, all products | RMSE, all products | RMSSE, sample | WAPE, sample |
+| --- | --- | --- | --- | --- | --- |
+| `moving_average_28` | 0.713 | 74.5% | 2.260 | 0.749 | 71.9% |
+| `lightgbm` | 0.717 | 74.5% | 2.167 | 0.744 | 71.4% |
+| `xgboost` | 0.717 | 74.6% | 2.150 | 0.745 | 71.8% |
+| `random_forest` | 0.722 | 75.2% | 2.174 | 0.747 | 72.1% |
+| `arima` | not run | not run | not run | 0.733 | 70.7% |
+
+On this period the machine learning models do not beat the 28-day moving average on RMSSE. They
+have a lower RMSE and are more accurate for high-volume products, but less accurate for low-volume
+ones. ARIMA is the most accurate on the product sample by RMSSE and WAPE. The differences are small
+and come from one 28-day period.
+
+## Rolling backtest
+
+Run `train-models` first, then:
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq backtest
+```
+
+The backtest covers five consecutive forecast horizons ending just before the final test period,
+which stays unused. Before each one, every model is refitted on earlier sales only. The machine
+learning models keep their saved settings and number of rounds. MASE and RMSSE divide errors by the
+typical day-to-day change in each product's earlier sales; products whose sales never changed have
+no such scale, so they are left out and counted.
+
+Each window is saved to `data/backtests/m5_<store>/windows/` when it finishes. Running the command
+again continues from there, and repeats any window whose data, settings, code or library versions
+have changed. The same directory holds `summary.txt`, `report.html` with charts, and CSV tables by
+window, category, sales volume and forecast week. One store takes about 14 minutes.
+
+Results for store CA_1, 2015-12-07 to 2016-04-24, as mean and standard deviation over the four
+windows that were not used for tuning:
+
+| Model | RMSSE, all products | WAPE, all products | Bias, all products | RMSSE, sample | Seconds per window |
+| --- | --- | --- | --- | --- | --- |
+| `moving_average_28` | 0.687 (0.018) | 77.5% | -2.4% | 0.714 (0.031) | 0.1 |
+| `lightgbm` | 0.692 (0.020) | 76.9% | -2.3% | 0.716 (0.031) | 16 |
+| `xgboost` | 0.694 (0.018) | 77.3% | -1.8% | 0.719 (0.030) | 33 |
+| `random_forest` | 0.703 (0.015) | 79.6% | +0.4% | 0.725 (0.027) | 65 |
+| `seasonal_naive` | 0.903 (0.029) | 91.6% | -0.9% | 0.932 (0.025) | 0.1 |
+| `naive` | 0.909 (0.036) | 104.3% | +23.2% | 0.959 (0.043) | 0.1 |
+| `ets` | not run | not run | not run | 0.710 (0.027) | 4, sample only |
+| `arima` | not run | not run | not run | 0.710 (0.026) | 38, sample only |
+
+Among these models the recommendation is `moving_average_28`. The rule, set before the results were known, takes the
+fastest model within 1% of the lowest mean RMSSE, if its average bias is at most 5%. The leading
+models are very close. LightGBM has the lowest WAPE and a 7% lower RMSE than the moving average, so
+it is the better choice where large errors on high-volume products matter most.
+
+The machine learning settings were chosen on the window starting 2016-02-29, which is why it is left
+out of these averages. That window is also later than three of the others, so the settings were not
+chosen using only data available at those times. Five windows covering five months do not
+represent a whole year.
+
+## LightGBM with one model per forecast week
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq backtest-weekly
+```
+
+The LightGBM model above serves all 28 days, so it can only use sales that are at least 28 days old.
+This command trains one model for each forecast week instead. Weeks 1, 2, 3 and 4 use sales from at
+least 7, 14, 21 and 28 days before the target date, so no model sees a sale after the forecast
+origin. The LightGBM settings stay the same. Only the number of boosting rounds is chosen again, for
+each week on its own seven days of the tuning window. `blend_50_50` is the plain average of
+`lightgbm_weekly` and `moving_average_28`, with fixed weights.
+
+The command uses the same five windows and reuses the saved results of the existing models, running
+`backtest` first if they are missing or out of date. It resumes in the same way. Results are saved
+to `data/backtests/m5_<store>/weekly/`. One store takes about 7 minutes.
+
+Revenue RMSSE weights each product by its revenue in the 28 days before the forecast. It is not the
+official M5 competition score. Results for store CA_1, all products, as means over the four windows
+not used for tuning, with the standard deviation of RMSSE:
+
+| Model | RMSSE | Revenue RMSSE | MASE | WAPE | RMSE | Bias | Seconds per window |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `blend_50_50` | 0.681 (0.019) | 0.809 | 0.924 | 75.8% | 2.173 | -2.1% | 50 |
+| `moving_average_28` | 0.687 (0.018) | 0.844 | 0.904 | 77.5% | 2.326 | -2.4% | 0.1 |
+| `lightgbm_weekly` | 0.687 (0.019) | 0.801 | 0.954 | 75.8% | 2.131 | -1.8% | 50 |
+| `lightgbm` | 0.692 (0.020) | 0.808 | 0.947 | 76.9% | 2.162 | -2.3% | 16 |
+
+Seconds cover training and forecasting. Building the features is not included.
+
+### Default model
+
+The default model is `blend_50_50`, with `moving_average_28` as the fallback. Compared with the
+moving average, over the four windows not used for tuning, the blend has:
+
+- RMSSE 0.95% lower (0.681 against 0.687), and lower in all five windows by 0.4% to 1.2%
+- revenue RMSSE 4.2% lower (0.809 against 0.844), and lower in all five windows by 2.9% to 4.9%
+- RMSE 6.6% lower and WAPE 1.7 percentage points lower
+- MASE 2.2% higher, which is worse. It is also less accurate for products with low sales.
+
+This choice departs from the backtest's recommendation rule, which was set before any results were
+known. The rule selects `moving_average_28`: its RMSSE is 0.96% above the blend's, just inside the
+1% limit within which the faster model is preferred. The blend was chosen after seeing the results,
+because it is lower on both RMSSE and revenue RMSSE and a run of a few minutes is acceptable. The
+RMSSE gain is small. On the [final test period](#final-evaluation) the blend was again better than the
+moving average, but weekly LightGBM and the LSTM were slightly better than the blend.
+
+Prediction intervals are built for the default model. The backtest commands always compare all
+models and do not use these settings, and no command uses the fallback yet.
+
+Rounds were chosen on seven days per week, which is little data, and the limitations of the backtest
+above apply here too.
+
+## Neural network
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq backtest-lstm
+```
+
+This adds one small LSTM (about 75,000 weights) for all products to the same five windows, reusing
+the saved results of the other models. It resumes after an interruption in the same way. Results,
+models and tuning trials are saved to `data/backtests/m5_<store>/lstm/`.
+
+- **Inputs:** the last 56 days of sales, price, calendar, events and SNAP, and embeddings for
+  product, department and category. All 28 days are forecast at once from the calendar, events,
+  SNAP and prices of the target dates, which are assumed to be known.
+- **Scaling:** each product's sales are divided by its typical day-to-day change in the training
+  data. Days before a product was on sale are excluded from scales and training targets, and are
+  masked in the input.
+- **Training:** a Tweedie loss, which suits sales that are often zero, on 100,000 random samples per
+  epoch from the last 730 possible forecast origins. The network starts from the recent sales level
+  and learns differences from it.
+- **Tuning:** three settings with up to 10 epochs each, scored on the window starting 2016-02-29 and
+  trained on earlier dates only. The three were almost equal (RMSSE 0.6881 to 0.6884). The model uses
+  a hidden size of 96 and 9 epochs, and is trained again before every window.
+- **Device:** a CUDA GPU if PyTorch finds one, otherwise the CPU. `requirements-dev.txt` installs the CPU
+  version. One store takes about 20 minutes on an 8-core laptop CPU, of which tuning takes 7.
+
+Results for store CA_1, all products, as means over the four windows not used for tuning, with the
+standard deviation of RMSSE:
+
+| Model | RMSSE | Revenue RMSSE | MASE | WAPE | RMSE | Bias | Seconds per window |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `lstm` | 0.679 (0.017) | 0.807 | 0.897 | 75.7% | 2.189 | -2.3% | 136 |
+| `blend_50_50` | 0.681 (0.019) | 0.809 | 0.924 | 75.8% | 2.173 | -2.1% | 50 |
+| `moving_average_28` | 0.687 (0.018) | 0.844 | 0.904 | 77.5% | 2.326 | -2.4% | 0.1 |
+| `lightgbm_weekly` | 0.687 (0.019) | 0.801 | 0.954 | 75.8% | 2.131 | -1.8% | 50 |
+
+The LSTM is the most accurate single model on RMSSE and MASE, but it is not clearly better than the
+blend, so the default model stays the same. Its RMSSE is 0.3% lower than the blend's and better in
+three of these four windows, while its RMSE is 0.7% higher and it takes almost three times as long.
+In the Christmas window the blend is better. A difference of 0.002 in RMSSE is no larger than the
+changes between training epochs. The backtest's fixed rule also selects `blend_50_50` here.
+
+Repeated runs give identical forecasts on the same computer, but not if a tool limits the number of
+threads. The LSTM was trained with one random seed, so the variation between seeds is not known. It cannot be
+selected as the default model, and prediction intervals do not cover it.
+
+## Prediction intervals
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq forecast-quantiles
+```
+
+This creates the quantiles 0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95 and 0.99 for the default model,
+which give 50%, 80% and 90% intervals. It uses the saved backtest forecasts and takes about a minute
+for one store, or longer if the backtests have to run first. Results are saved to
+`data/backtests/m5_<store>/quantiles/`: quantiles as Parquet, metrics as CSV, `summary.txt` and
+`report.html` with calibration charts.
+
+Two methods are compared:
+
+- `past_errors` takes the forecast errors of earlier backtest windows, divides them by the square
+  root of the forecast and pools them by category, sales volume and forecast week (for totals, by
+  category, sales volume and number of days). Groups with fewer than 200 errors leave out the
+  category first, then use wider groups. The quantiles of these errors are scaled back and added to
+  the forecast.
+- `recent_sales` is the baseline: the quantiles of each product's own last 56 days.
+
+Each window uses only errors from earlier windows. The first window therefore only supplies errors,
+and four are evaluated. Quantiles for total demand over the next 7, 14 and 28 days are built from
+errors in those totals, because adding up daily quantiles would give intervals that are far too
+wide. Negative quantiles are raised to zero and counted, and quantiles never cross.
+
+Results for store CA_1, 2016-01-04 to 2016-04-24:
+
+| Forecast | Method | Pinball loss | 50% interval covers | 80% covers | 90% covers | 90% width |
+| --- | --- | --- | --- | --- | --- | --- |
+| Daily | `past_errors` | 0.279 | 50.4% | 79.2% | 89.7% | 3.9 |
+| Daily | `recent_sales` | 0.284 | 78.2% | 90.0% | 94.0% | 3.7 |
+| Total, 7 days | `past_errors` | 1.000 | 48.7% | 79.9% | 90.0% | 14.7 |
+| Total, 7 days | `recent_sales` | 1.105 | 56.7% | 77.6% | 84.3% | 11.6 |
+| Total, 14 days | `past_errors` | 1.735 | 50.1% | 80.7% | 90.3% | 25.7 |
+| Total, 14 days | `recent_sales` | 2.104 | 47.5% | 67.3% | 74.1% | 16.3 |
+| Total, 28 days | `past_errors` | 3.151 | 50.5% | 80.8% | 90.3% | 47.7 |
+| Total, 28 days | `recent_sales` | 4.442 | 36.9% | 51.6% | 57.6% | 21.7 |
+
+`past_errors` is recommended. For total demand it is clearly better. For daily sales its pinball loss
+is only 1.7% lower, but its coverage is much closer to the targets.
+
+Pooling by category corrected intervals that were too narrow for FOODS and too wide for the other
+categories. Coverage of the 90% interval without and with it:
+
+| Category | Daily | 7 days | 14 days | 28 days |
+| --- | --- | --- | --- | --- |
+| FOODS | 84.2% to 89.4% | 86.0% to 90.4% | 85.7% to 90.5% | 85.4% to 90.1% |
+| HOBBIES | 92.8% to 90.3% | 92.3% to 90.2% | 93.2% to 90.7% | 93.8% to 91.6% |
+| HOUSEHOLD | 94.9% to 89.6% | 94.9% to 89.3% | 95.3% to 89.8% | 94.8% to 89.9% |
+
+It also lowered the mean pinball loss by 0.5% to 1.1%. The loss did not fall everywhere: it rose by
+0.6% for daily HOUSEHOLD sales and 0.7% for 7-day HOBBIES totals. For FOODS, the loss of the 0.99
+quantile rose by 4% to 8%, the price of higher upper quantiles.
+
+Coverage is close to target on average but some under-coverage remains:
+
+- **FOODS totals in the first evaluated window:** the 90% interval covers only 86% to 87% of totals,
+  because errors of one earlier window were available. In later windows it covers 89% to 94%.
+- **Products that sell almost every day:** for products with under 25% zero days, the daily 80%
+  interval covers 74% and the 90% interval 86%. Most of the misses are below the interval; 96% of
+  sales are at or below the 0.95 quantile. Totals for these products are on target.
+- **Products that rarely sell:** for products with 75% or more zero days, 92% of totals are at or
+  below the 0.95 quantile and 97% at or below the 0.99 quantile.
+- **HOUSEHOLD in the last window:** the 90% interval covers 88% of 7-day totals and 89% of daily sales.
+- **Daily sales with many zeros:** 55% of product days have no sales, and sales are whole numbers. An
+  interval that starts at zero can only miss at the top, while one that starts just above zero
+  misses every day without sales. The 50% interval covers 37% to 72% of days, depending on how often
+  a product sells nothing. Totals are affected much less.
+- **Low-volume and HOBBIES products:** the baseline still has the lower daily pinball loss.
+
+The evaluation covers four windows in four months. The errors of the first window include the
+Christmas closure.
+
+## Final evaluation
+
+```powershell
+.\.venv\Scripts\python.exe -m demandiq evaluate-holdout
+```
+
+The last 28 days of the data, 2016-04-25 to 2016-05-22, were not used for any earlier result. This
+command trains the models once more on sales up to 2016-04-24, with the settings saved by the
+backtests, and forecasts that period. It needs the results of `backtest-lstm` and
+`forecast-quantiles`, and takes about five minutes for one store. Results are saved to
+`data/backtests/m5_<store>/holdout/`.
+
+Test sales are removed from the data before any model sees it and are used only for scoring. All
+settings are written to `frozen.json` before training. A later run reuses the saved forecasts and is
+refused if settings, data, model code or library versions have changed, so the period cannot be used
+to compare variants. The evaluation was run once, and nothing was changed afterwards.
+
+Results for store CA_1, 3,049 products, with the backtest mean without the tuning window in
+brackets:
+
+| Model | RMSSE | Revenue RMSSE | WAPE | MAE | RMSE | Bias, units a day | Bias |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `lstm` | 0.742 (0.679) | 0.793 (0.807) | 71.9% (75.7%) | 1.129 (1.064) | 2.194 (2.189) | -0.060 | -3.8% |
+| `lightgbm_weekly` | 0.750 (0.687) | 0.793 (0.801) | 72.7% (75.8%) | 1.141 (1.066) | 2.212 (2.131) | -0.070 | -4.4% |
+| `blend_50_50` (default) | 0.751 (0.681) | 0.802 (0.809) | 73.0% (75.8%) | 1.145 (1.064) | 2.243 (2.173) | -0.070 | -4.5% |
+| `moving_average_28` | 0.764 (0.687) | 0.832 (0.844) | 74.8% (77.5%) | 1.174 (1.087) | 2.347 (2.326) | -0.071 | -4.5% |
+| `seasonal_naive` | 0.982 (0.903) | 1.048 (1.096) | 86.8% (91.6%) | 1.363 (1.286) | 2.737 (2.809) | -0.087 | -5.6% |
+
+- **The default model is not the best here.** It beats the moving average on RMSSE (by 1.8%), revenue RMSSE
+  (by 3.6%), WAPE, MAE and RMSE, but the LSTM and weekly LightGBM beat it on all five. On MASE, which is not in the
+  table, the order is LSTM 0.987, moving average 1.006, blend 1.017 and weekly LightGBM 1.039. The LSTM's RMSSE is
+  1.1% lower than the blend's. The default was fixed before this evaluation and stays the same; changing it
+  should rest on new data, not on this period.
+- **RMSSE is about 10% higher than in the backtest, for every model**, and above all five backtest
+  windows. RMSSE counts every product equally, and about two thirds of the increase comes from
+  products with sales on at most a quarter of the previous 56 days. Many of them began to sell again:
+  of 185 products without a sale in the 28 days before the period, 157 sold during it (85%, against
+  28% to 50% in the backtest). For products that sold on more than half of the days, the blend's
+  RMSSE is the same as in the backtest. The data does not show why the products returned.
+- **WAPE and revenue RMSSE are slightly better than in the backtest**, because they give little
+  weight to those products. MAE is higher because more units were sold per day.
+- **All models forecast too little.** Units sold rose by 4.7% from the previous 28 days.
+
+Intervals of the default model, built from the errors of the five backtest windows, with the coverage
+in the backtest in brackets:
+
+| Forecast | 50% interval covers | 80% covers | 90% covers | At or below 0.95 | At or below 0.99 | Pinball loss |
+| --- | --- | --- | --- | --- | --- | --- |
+| Daily | 46.3% (50.4%) | 77.2% (79.2%) | 88.6% (89.7%) | 94.1% (95.0%) | 98.8% (99.0%) | 0.300 (0.279) |
+| Total, 7 days | 48.9% (48.7%) | 78.4% (79.9%) | 88.5% (90.0%) | 93.7% (94.9%) | 98.0% (98.8%) | 1.028 (1.000) |
+| Total, 14 days | 47.9% (50.1%) | 78.7% (80.7%) | 88.5% (90.3%) | 92.9% (95.2%) | 98.3% (98.9%) | 1.854 (1.735) |
+| Total, 28 days | 48.7% (50.5%) | 78.2% (80.8%) | 89.4% (90.3%) | 93.1% (95.2%) | 98.2% (99.0%) | 3.557 (3.151) |
+
+Intervals are slightly too narrow: the 90% interval misses its target by 0.6 to 1.5 percentage points.
+FOODS is close to target (89% daily, 90% to 91% for totals), while the 90% interval covers only 86% to
+88% of HOUSEHOLD totals.
+The weakest group is again products with 75% or more zero days: the 90% interval covers 83% of
+their totals, and 86% are at or below the 0.95 quantile. Safety stock based on these quantiles would
+be too low for products that rarely sell.
+
+This is one store and one 28-day period, so small differences between models are not conclusive.
